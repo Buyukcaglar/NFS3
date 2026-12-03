@@ -48,6 +48,6 @@ to making the game folder.
 | `NFS3-v1.1-PSVita-nodata.vpk` | the PS Vita package (title ID NFS300001) without the game files; installs over v1.0. Guide: `README-PSVita.txt` |
 | `SHA256SUMS.txt` | SHA-256 of every file |
 
-Full feature list: [FEATURES.md](FEATURES.md). Changes: [CHANGELOG.md](../CHANGELOG.md).
+Full feature list: [FEATURES.md](https://github.com/Buyukcaglar/NFS3/blob/main/docs/FEATURES.md). Changes: [CHANGELOG.md](https://github.com/Buyukcaglar/NFS3/blob/main/CHANGELOG.md).
 
 By Onur BUYUKCAGLAR, with Anthropic Claude AI assistance.
