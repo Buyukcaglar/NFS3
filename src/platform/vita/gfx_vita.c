@@ -482,7 +482,7 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     cp.fragmentUsseRingBufferOffset = off_c;
     if ((r = sceGxmCreateContext(&cp, &ctx)) < 0) { rt_log("gfx: no GXM context (%08x)", (unsigned)r); return; }
 
-    if (rt_cfg_int("antialias", 0) >= 2) msaa = SCE_GXM_MULTISAMPLE_4X;
+    if (rt_cfg_int("antialias", 4) >= 2) msaa = SCE_GXM_MULTISAMPLE_4X;
     rt_log("gfx: anti-aliasing %dx", msaa == SCE_GXM_MULTISAMPLE_4X ? 4 : 1);
     memset(&rp, 0, sizeof rp);
     rp.width = W; rp.height = H; rp.scenesPerFrame = 4;

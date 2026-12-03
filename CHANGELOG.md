@@ -6,7 +6,7 @@
   get the defaults back).
 - **Texture filtering:** mipmaps for the game's textures, so far road and scenery no longer shimmer;
   trilinear filtering on every platform, anisotropic filtering on Windows (16x) and PS3 (4x).
-- **Anti-aliasing:** 4x on Windows by default; 2x or 4x on PS3 and 4x on PS Vita as options (off by
+- **Anti-aliasing:** 4x on Windows and PS Vita by default; 2x or 4x on PS3 as an option (off by
   default there, since it costs frame rate).
 - **Split screen on PS3:** the game's Two Players mode with a second DUALSHOCK 3 for player 2 (also
   two controllers on Windows).

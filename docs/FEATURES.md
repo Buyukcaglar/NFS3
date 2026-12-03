@@ -70,7 +70,7 @@ back.
 
 | Option | Values | Default |
 |---|---|---|
-| `antialias` | `0` off, `2`, `4` (Windows also `8`) samples; PS Vita `0` or `4` | Windows 4, PS3 0, PS Vita 0 |
+| `antialias` | `0` off, `2`, `4` (Windows also `8`) samples; PS Vita `0` or `4` | Windows 4, PS3 0, PS Vita 4 |
 | `mipmaps` | `1` smooth far textures, `0` as the original | 1 |
 | `anisotropy` | `1` to `16` (not on PS Vita) | Windows 16, PS3 4 |
 | `rumble` | `off`, `low`, `high` | high |

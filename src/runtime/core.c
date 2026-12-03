@@ -422,8 +422,8 @@ static const char g_cfg_default[] =
     "# frame rate in busy race scenes (about 40 down to 30 fps with 2), so it starts off.\n"
     "antialias = 0\n"
 #elif defined(__vita__)
-    "# Edge smoothing (multisample anti-aliasing): 0 = off, 4 samples.\n"
-    "antialias = 0\n"
+    "# Edge smoothing (multisample anti-aliasing): 0 = off, 4 samples (costs about 0.5 ms of GPU time).\n"
+    "antialias = 4\n"
 #else
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 2, 4 or 8 samples.\n"
     "antialias = 4\n"
