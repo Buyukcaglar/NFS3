@@ -20,6 +20,8 @@ The scripts are written for Windows. Run them from the repository's root with `p
   - a ps3dev toolchain with ppu-gcc;
   - the PSL1GHT source;
   - scetool with the keys it needs to sign a homebrew `EBOOT.BIN`.
+  - optional: the ps3toolchain's `spu-gcc` in WSL (`/usr/local/ps3dev/spu/bin/spu-gcc`, or set
+    `NFS3_SPU_GCC`) for the experimental SPU vertex jobs; without it the build leaves them out.
 
   Set `NFS3_PS3DEV` (the `ps3dev` folder), `NFS3_PSL1GHT_SRC` and `NFS3_SCETOOL` (`scetool.exe`); see
   `tools/ps3/ps3env.py`.
@@ -96,6 +98,9 @@ python -I tools/ps3/package.py --no-data                (a PKG without the game 
   `/dev_hdd0/game/NFS300001/USRDIR/GAME/`.
 - **Remote control:** `tools/ps3/console.py` drives a PS3 running webMAN for test runs: install, launch,
   log, screenshot.
+- **SPU vertex jobs (experimental, off):** an empty file `USER/vjob` turns them on for one start. The
+  driver's culling and vertex fix-ups then run on six SPUs (`src/thrash/vjob.h`,
+  `src/platform/ps3/spu/`). The picture is the same; the frame rate measured no different.
 
 ## 6. PS Vita
 

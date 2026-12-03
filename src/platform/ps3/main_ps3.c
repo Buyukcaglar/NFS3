@@ -69,6 +69,10 @@ int main(void) {
             extern int thrash_worker_on;
             if (stat(APP_DIR "/USER/worker", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/worker"); thrash_worker_on = 1; }
         }
+        {   /* USER/vjob: the driver's vertex jobs on the SPUs (spu_vjob.c), one-shot while measured */
+            extern int ps3_vjob_start(void);
+            if (stat(APP_DIR "/USER/vjob", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/vjob"); ps3_vjob_start(); }
+        }
         {   /* USER/time: exact timers for the functions listed in it (one-shot, like USER/prof) */
             FILE *f = fopen(APP_DIR "/USER/time", "r");
             if (f) { char b[256] = ""; size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; fclose(f); sysLv2FsUnlink(APP_DIR "/USER/time"); rt_prof_timers(b); }

@@ -176,6 +176,8 @@ uint32_t thrash_drawquad_addr(void);                    /* thrash.c */
 void thrash_drawquad(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
 
 void thrash_drawquad_wf(const uint32_t *w, const float *f);
+uint32_t *thrash_quad_room(void);
+void thrash_quad_done(uint32_t mx);
 
 /* Two vertices either the same or apart: then the depth stores cannot change a word read for another
  * vertex, and the words can all be loaded first (no load hits one of those stores, a stall each on
@@ -193,9 +195,23 @@ static void draw_4c12e0(Cpu *c, const Quad *q) {
     uint32_t esp0 = c->r[4], ebp = esp0 - 12u, sp, k;
     uint32_t keep_esi = c->r[6], keep_edi = c->r[7], keep_ebp = c->r[5];
     int fast = x86_ld32_(m, 0x9ef94cu) == thrash_drawquad_addr() && quad_apart(q);
-    uint32_t w[32], in[8];
+    uint32_t w[32], in[8], *room = fast && !x86_det ? thrash_quad_room() : NULL, mx = 0;
     float f[32], fin[8];
-    if (fast) {   /* only x and y go to floats (the driver's tests and scaling); rhw, u and v it stores
+    if (room) {   /* vertex jobs: the words straight into the driver's room (thrash_quad_room) */
+        for (k = 0; k < 4; k++) {
+            uint32_t a = q->v[k], r = x86_ld32_(m, a + 0xcu);
+            room[8 * k] = x86_ld32_(m, a);
+            room[8 * k + 1] = x86_ld32_(m, a + 4u);
+            room[8 * k + 2] = q->z[k];
+            room[8 * k + 3] = r;
+            room[8 * k + 4] = x86_ld32_(m, a + 0x10u);
+            room[8 * k + 5] = x86_ld32_(m, a + 0x14u);
+            room[8 * k + 6] = x86_ld32_(m, a + 0x18u);
+            room[8 * k + 7] = x86_ld32_(m, a + 0x1cu);
+            if ((int32_t)r > (int32_t)mx && r < 0x7f800000u) mx = r;
+        }
+        thrash_quad_done(mx);
+    } else if (fast) {   /* only x and y go to floats (the driver's tests and scaling); rhw, u and v it stores
                    * as they are, z it has as a float already: each word made a float here passes
                    * through the stack, a load-hit-store stall on the PPU */
         for (k = 0; k < 4; k++) {
@@ -224,7 +240,8 @@ static void draw_4c12e0(Cpu *c, const Quad *q) {
     c->r[4] = sp; c->r[5] = ebp; c->r[6] = q->v[2]; c->r[7] = q->v[0];
     NATIVE_TICK();                                     /* the call at 0x4c1433 */
     if (fast || x86_ld32_(m, 0x9ef94cu) == thrash_drawquad_addr()) {
-        if (fast) thrash_drawquad_wf(w, f);             /* as the entry would: eax 0, ret 16 */
+        if (room) ;                                     /* drawn above */
+        else if (fast) thrash_drawquad_wf(w, f);        /* as the entry would: eax 0, ret 16 */
         else thrash_drawquad(q->v[0], q->v[1], q->v[2], q->v[3]);
         c->r[0] = 0;
         c->r[5] = keep_ebp; c->r[7] = keep_edi; c->r[6] = keep_esi;

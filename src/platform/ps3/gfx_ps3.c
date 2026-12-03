@@ -39,6 +39,9 @@
 #include "gfx.h"
 #include "plat.h"
 #include "rt.h"
+#include "thrash_vjob.h"
+
+void ps3_vjob_stats(void);
 
 #include "gfx_vp_vpo.h"
 #include "gfx_fp_fpo.h"
@@ -172,9 +175,50 @@ static void copy_rows(u8 mode, u32 dst, u32 src, u32 y0, u32 n) {    /* images o
 }
 
 #define HALF (RING_SIZE / 2u)
+static uint64_t cb_sync_us, cb_syncs;
+static inline uint64_t tb_now(void) { uint64_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }   /* no divide per draw */
 static void wait_fence(u32 v) { while ((s32)(*(vu32 *)gcmGetLabelAddress(254) - v) < 0) usleep(30); }
 
+/* PSL1GHT's command buffer callback, run when the commands reach the end of the current segment:
+ * it hands the segment to the RSX, so the SPUs' vertices have to be written first. The callback
+ * is a 32-bit function descriptor (entry, TOC); ours wraps the library's. */
+static u32 cb_orig;                     /* the library's descriptor */
+static u32 cb_opd[2] __attribute__((aligned(8)));
+static s32 __attribute__((noinline)) cb_call_orig(gcmContextData *context, u32 count) {
+    register uint64_t result asm("r3") = (uint64_t)(uintptr_t)context;   /* the arguments in r3, r4 */
+    register uint64_t r4 asm("r4") = count;
+    __asm__ __volatile__(
+        "stdu   1,-128(1)\n"
+        "mr     31,2\n"
+        "lwz    0,0(%2)\n"
+        "lwz    2,4(%2)\n"
+        "mtctr  0\n"
+        "bctrl\n"
+        "mr     2,31\n"
+        "addi   1,1,128\n"
+        : "+r"(result), "+r"(r4)
+        : "b"((uintptr_t)cb_orig)
+        : "r31", "r0", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "lr", "ctr", "cr0", "cr1", "cr5", "cr6", "cr7", "xer", "memory");
+    return (s32)result;
+}
+static s32 cb_wrap(gcmContextData *context, u32 count) {
+    if (thrash_vjob) {
+        uint64_t t = tb_now();
+        thrash_vertex_sync();
+        cb_sync_us += tb_now() - t;
+    }
+    cb_syncs++;
+    return cb_call_orig(context, count);
+}
+static void cb_install(void) {
+    const uint64_t *opd = (const uint64_t *)(void *)cb_wrap;     /* the 64-bit descriptor: entry, TOC */
+    cb_orig = (u32)(uintptr_t)ctx->callback;
+    cb_opd[0] = (u32)opd[0]; cb_opd[1] = (u32)opd[1];
+    ctx->callback = (gcmContextCallback)(void *)cb_opd;
+}
+
 static void wait_label(void) {
+    if (thrash_vjob) thrash_vertex_sync();   /* the SPUs' vertices written before the RSX reads */
     rsxSetWriteBackendLabel(ctx, 255, label_val);
     rsxFlushBuffer(ctx);
     while (*(vu32 *)gcmGetLabelAddress(255) != label_val) usleep(30);
@@ -250,6 +294,7 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     int r, i;
     host_mem = (uint8_t *)memalign(1024 * 1024, HOST_SIZE);
     rsxInit(&ctx, CB_SIZE, HOST_SIZE, host_mem);
+    if (thrash_vjob) cb_install();      /* only the SPU vertex jobs need it (started before this) */
     r = pick_resolution();
     videoGetResolution(r, &res);
     memset(&vc, 0, sizeof vc);
@@ -533,7 +578,6 @@ static void set_const(rsxProgramConst *c, float *have, float a, float b, float c
 }
 
 static uint64_t draw_us, up_us, copy_us, verts;   /* profiling (draw_us, copy_us: in time-base ticks) */
-static inline uint64_t tb_now(void) { uint64_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }   /* no divide per draw */
 static GfxVertex *space;                /* handed out by gfx_vertex_space, not yet drawn */
 static uintptr_t space_zeroed;          /* the room's lines are zeroed up to here */
 static float rhw_k;
@@ -560,6 +604,9 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     const float *op = OPS[id && s->texop < 5 ? s->texop : 0];
     if (!n || bytes > HALF) return;
     if (ring_pos + bytes > HALF) { wait_label(); ring_pos = 0; }    /* the RSX has read everything */
+    /* Near the command buffer's end, PSL1GHT's callback hands the buffer to the RSX by itself: the
+     * SPUs' vertices have to be written by then. */
+    if (thrash_vjob && v != space && gfx_rhw_hint) thrash_vertex_sync();   /* copied below */
     {   /* 2D (menus) comes with rhw = 0: draw it with w = 1, as the OpenGL reference does. The menu
          * backdrop also comes with rhw = 1/65536, and the RSX drops primitives with w that large.
          * Perspective-correct interpolation does not change when every w of a draw is scaled by the
@@ -587,6 +634,8 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
                 d[4] = a[4]; d[5] = a[5]; d[6] = a[6]; d[7] = a[7];
                 if ((int32_t)b > (int32_t)mxb && b < 0x7f800000u) mxb = b;
             }
+        } else if (gfx_rhw_hint) {
+            mxb = gfx_rhw_hint - 1u;    /* vertex jobs: the driver found it (the SPUs may still write) */
         } else {
             for (i = 0; i < n; i++) {
                 uint32_t b = vw[8 * i + 3];
@@ -752,6 +801,7 @@ void gfx_present(int vsync) {
         flip_vb_shown = 0;
         if (present_end_us) { rt_frame_stat(now - present_end_us, vb); burn_frame(now - present_end_us); }
     }
+    if (thrash_vjob) thrash_vertex_sync();   /* the frame's vertices written before the flush */
     if (stop_req) park();
     maybe_shot();
     u32 half = ring_base ? 1 : 0;
@@ -781,6 +831,9 @@ void gfx_present(int vsync) {
         rt_log("gfx: %u frames presented, %u draws; last 100 in %u ms, %u ms presenting, %u ms drawing (%u copying %u vertices), %u uploads %u ms", frames, draws,
                now - frames_t0, present_ms, (unsigned)(draw_us / (sysGetTimebaseFrequency() / 1000u)), (unsigned)(copy_us / (sysGetTimebaseFrequency() / 1000u)), (unsigned)verts, ups, (unsigned)(up_us / 1000));
         sched_stats();
+        ps3_vjob_stats();
+        if (thrash_vjob) rt_log("gfx: %u command-buffer callbacks, %u us waiting for the SPUs there", (unsigned)cb_syncs, (unsigned)(cb_sync_us / (sysGetTimebaseFrequency() / 1000000u)));
+        cb_syncs = cb_sync_us = 0;
         draw_us = up_us = copy_us = verts = 0; ups = 0;
         frames_t0 = now; present_ms = 0;
     }

@@ -16,6 +16,8 @@
 #include "gfx.h"
 #include "plat.h"
 #include "rt.h"
+#include "vjob.h"
+#include "thrash_vjob.h"
 
 /* time spent converting locked surfaces, logged every 100 unlocks */
 static uint32_t prof_lock_ms, prof_unlock_ms, prof_n;
@@ -180,6 +182,30 @@ typedef struct { GfxState st; uint32_t cull; VCtx k; } RState;
 static RState R;
 static int r_dirty = 1;
 
+/* ---- vertex jobs (vjob.h) ----------------------------------------------------------- */
+const VJobOps *thrash_vjob;
+uint32_t gfx_rhw_hint;
+static VJob *vj;                        /* the open job, or NULL */
+static uint8_t *vj_next;                /* where its next room has to start */
+static uint32_t vj_tgen;                /* fog table generation */
+static uint32_t vj_mx;                  /* the open batch's largest positive finite rhw word */
+static int vj_batch;                    /* the open batch came through jobs */
+static int vj_chk;                      /* R was taken again since the open job began */
+
+static void vj_close(void) {
+    if (vj) { thrash_vjob->submit(vj); vj = NULL; }
+}
+/* every job finished: before anything reads the batch's vertices or a fog table changes */
+static void vj_sync(void) {
+    if (thrash_vjob) { vj_close(); thrash_vjob->sync(); }
+}
+
+static void vj_run_cpu(VJob *j);
+static VJob vj_cpu_job;
+static VJob *vj_get_cpu(void) { return &vj_cpu_job; }
+static void vj_sync_cpu(void) {}
+const VJobOps thrash_vjob_cpu = {vj_get_cpu, vj_run_cpu, vj_sync_cpu};
+
 /* ---- batching --------------------------------------------------------------------- */
 /* a rectangle of the mode in display pixels */
 static int px_x(int x) { return (int)(T.ox + (float)x * T.sc + 0.5f); }
@@ -256,12 +282,22 @@ static int whole_texture_tris(void) {
 
 static void flush(void) {
     if (T.nbatch) {
+        if (vj_batch) {
+            if (thrash_vjob == &thrash_vjob_cpu) vj_close();   /* the copy below reads the batch */
+            /* the checks below read the vertices: wait for them (menus, the drawing log) */
+            static int dl = -1;
+            if (dl < 0) dl = getenv("NFS3_DRAWLOG") != NULL;
+            if ((!T.bstate.linear && T.sc != 1.0f) || dl) vj_sync();
+            gfx_rhw_hint = vj_mx + 1u;
+        }
         draw_log();
         if (!T.bstate.linear && T.sc != 1.0f && whole_texture_tris()) T.bstate.linear = 1;
         gfx_draw(&T.bstate, T.prim, T.vbuf, T.nbatch);
+        gfx_rhw_hint = 0;
         dirty();
     }
     T.nbatch = 0;
+    vj_batch = 0; vj_mx = 0;
 }
 
 static GfxVertex *reserve(int prim, uint32_t n) {
@@ -287,9 +323,9 @@ static GfxVertex *reserve(int prim, uint32_t n) {
  * back), each a load-hit-store stall, and the divide is slow: fog the float way cost about 1 ms a
  * frame. */
 #define FOG_SLOTS 4
-static struct { float density; uint32_t mode, used; uint8_t t[0x8000]; } fog_slot[FOG_SLOTS];
+static struct { float density; uint32_t mode, used; uint8_t t[0x8000] __attribute__((aligned(128))); } fog_slot[FOG_SLOTS];   /* tables 128-aligned: the SPUs fetch them */
 static const uint8_t *fog_rhw_cur;      /* NULL: density or mode changed, look again */
-static uint8_t fog_by_z[0x8000];
+static uint8_t fog_by_z[0x8000] __attribute__((aligned(128)));
 static int fog_z_ok;
 
 static const uint8_t *fog_rhw_table(void) {
@@ -303,6 +339,7 @@ static const uint8_t *fog_rhw_table(void) {
         if (i == FOG_SLOTS) {             /* build it in the least recently chosen slot */
             uint32_t k;
             if (worker_up) drain();       /* queued vertices may still read it */
+            vj_sync(); vj_tgen++;         /* and vertex jobs */
             i = best;
             for (k = 0; k < 0x8000u; k++) {
                 uint32_t bits = k << 16 | 0x8000u;       /* the middle of the bucket */
@@ -325,6 +362,7 @@ static const uint8_t *fog_z_table(void) {
     if (!fog_z_ok) {
         uint32_t k;
         if (worker_up) drain();
+        vj_sync(); vj_tgen++;
         for (k = 0; k < 0x8000u; k++) {
             uint32_t bits = k << 16 | 0x8000u;
             float z, f;
@@ -597,6 +635,8 @@ static void setup(void) {
     T.lock = galloc(36);
     rt_log("thrash: native driver, display %ux%u", T.DW, T.DH);
     if (thrash_worker_on) worker_start();
+    if (worker_up) thrash_vjob = NULL;    /* one or the other */
+    if (thrash_vjob) rt_log("thrash: vertex jobs on (%s)", thrash_vjob == &thrash_vjob_cpu ? "this thread" : "platform");
 }
 
 static uint32_t lock_format(void) { return T.bits == 16 ? PIX_R5G6B5 : PIX_A8R8G8B8; }
@@ -1143,11 +1183,63 @@ static inline GfxVertex vertex_wf(const VCtx *k, const uint32_t *w, const float 
     return o;
 }
 
+/* ---- vertex jobs: the primitive's words go to its room, the job does the rest ------- */
+static void vj_run_cpu(VJob *j) {
+    vjob_run(j, (uint8_t *)(uintptr_t)j->ea, (const uint8_t *)(uintptr_t)j->fz_ea, (const uint8_t *)(uintptr_t)j->fr_ea);
+}
+
+static void vj_open(GfxVertex *v) {
+    const VCtx *k = &R.k;
+    vj = thrash_vjob->get();
+    vj->ea = (uint64_t)(uintptr_t)v;
+    vj->fz_ea = (uint64_t)(uintptr_t)k->fz; vj->fr_ea = (uint64_t)(uintptr_t)k->fr;
+    vj->bytes = 0; vj->nprim = 0; vj->tgen = vj_tgen;
+    vj->flags = (k->scaled ? VJ_SCALED : 0) | (k->flat ? VJ_FLAT : 0) | (k->fog == 1 ? VJ_FOG_Z : k->fog == 2 ? VJ_FOG_RHW : 0);
+    vj->ox = k->ox; vj->oy = k->oy; vj->sc = k->sc; vj->bias = k->bias;
+    vj->cull = R.cull; vj->fz0 = k->fz0;
+}
+
+/* the open job was made with R's vertex state and cull mode */
+static int vj_same(void) {
+    const VCtx *k = &R.k;
+    uint32_t fl = (k->scaled ? VJ_SCALED : 0) | (k->flat ? VJ_FLAT : 0) | (k->fog == 1 ? VJ_FOG_Z : k->fog == 2 ? VJ_FOG_RHW : 0);
+    return vj->flags == fl && vj->cull == R.cull && vj->tgen == vj_tgen && vj->fz0 == k->fz0
+        && vj->fz_ea == (uint64_t)(uintptr_t)k->fz && vj->fr_ea == (uint64_t)(uintptr_t)k->fr
+        && vj->ox == k->ox && vj->oy == k->oy && vj->sc == k->sc && vj->bias == k->bias;
+}
+
+/* a primitive's room of nout vertices in the open job */
+static GfxVertex *vj_room(int prim, int kind, uint32_t nout) {
+    GfxVertex *v = reserve(prim, nout);          /* may draw the open batch */
+    if (vj && ((uint8_t *)v != vj_next || vj->nprim == VJOB_MAX || (vj_chk && !vj_same()))) vj_close();
+    vj_chk = 0;
+    if (!vj) vj_open(v);
+    vj->kind[vj->nprim++] = (uint8_t)kind;
+    vj->bytes += nout * (uint32_t)sizeof(GfxVertex);
+    vj_next = (uint8_t *)(v + nout);
+    vj_batch = 1;
+    return v;
+}
+
+/* one primitive of nv input vertices whose room is nout vertices */
+static void vj_prim(int prim, int kind, const uint32_t *w, uint32_t nv, uint32_t nout) {
+    GfxVertex *v = vj_room(prim, kind, nout);
+    uint32_t *d = (uint32_t *)v, i, mx = vj_mx;
+    for (i = 0; i < nv; i++, d += 8, w += 8) {
+        uint32_t b = w[3];
+        d[0] = w[0]; d[1] = w[1]; d[2] = w[2]; d[3] = b;
+        d[4] = w[4]; d[5] = w[5]; d[6] = w[6]; d[7] = w[7];
+        if ((int32_t)b > (int32_t)mx && b < 0x7f800000u) mx = b;
+    }
+    vj_mx = mx;
+}
+
 /* ---- drawing a primitive (the worker, or the game thread when there is none) ------- */
 /* w: each vertex's eight words; f: the same words as floats, 8 per vertex (only x, y, z are read) */
 static void r_tri(const uint32_t *w, const float *f) {
     GfxVertex *v, a, b, c;
     VCtx k = R.k;
+    if (thrash_vjob) { vj_prim(GFX_TRIS, VJ_TRI, w, 3, 3); return; }
     float cr = cross2(f[0], f[1], f[8], f[9], f[16], f[17]);
     if (!visible_f(cr) || gpu_culled_f(cr)) return;
     a = vertex_wf(&k, w, f); b = vertex_wf(&k, w + 8, f + 8); c = vertex_wf(&k, w + 16, f + 16);
@@ -1160,6 +1252,7 @@ static void r_quad(const uint32_t *w, const float *f) {
     GfxVertex *v, a, b, c, d;
     VCtx k = R.k;
     int g1, g2;
+    if (thrash_vjob) { vj_prim(GFX_TRIS, VJ_QUAD, w, 4, 6); return; }
     if (!visible_f(cross2(f[0], f[1], f[8], f[9], f[16], f[17]))) return;
     g1 = gpu_culled_f(cross2(f[0], f[1], f[8], f[9], f[16], f[17]));
     g2 = gpu_culled_f(cross2(f[0], f[1], f[16], f[17], f[24], f[25]));
@@ -1186,12 +1279,15 @@ static void r_prim(int type, const uint32_t *w, const float *f) {
     switch (type) {
     case 3: r_tri(w, f); break;
     case 4: r_quad(w, f); break;
-    case 2: v = reserve(GFX_LINES, 2); v[0] = vertex_wf(&k, w, f); v[1] = vertex_wf(&k, w + 8, f + 8); break;
-    case 1: v = reserve(GFX_POINTS, 1); v[0] = vertex_wf(&k, w, f); break;
+    case 2: if (thrash_vjob) { vj_prim(GFX_LINES, VJ_LINE, w, 2, 2); break; }
+        v = reserve(GFX_LINES, 2); v[0] = vertex_wf(&k, w, f); v[1] = vertex_wf(&k, w + 8, f + 8); break;
+    case 1: if (thrash_vjob) { vj_prim(GFX_POINTS, VJ_POINT, w, 1, 1); break; }
+        v = reserve(GFX_POINTS, 1); v[0] = vertex_wf(&k, w, f); break;
     }
 }
 
 static void r_snapshot(RState *s) {
+    if (s == &R) vj_chk = 1;            /* the open job may have the old state */
     memset(s, 0, sizeof *s);            /* compared with memcmp: no stray padding bytes */
     s->st = T.st; s->cull = T.cull;
     vctx_init(&s->k);
@@ -1414,4 +1510,20 @@ void thrash_register(void) {
     E(setstate, 8); E(settexture, 4); E(setvideomode, 12); E(sync, 4); E(talloc, 20); E(treset, 0);
     E(tupdate, 12); E(unlockwindow, 4); E(window, 4); E(writerect, 20);
 #undef E
+}
+
+/* every vertex job submitted and finished (the PS3 renderer, before the RSX may read the vertices) */
+void thrash_vertex_sync(void) { vj_sync(); }
+
+/* The native quad routine's fast way with vertex jobs: it stores the quad's 32 input words (x, y,
+ * z, rhw, colour, specular, u, v a vertex) straight into the room returned here, then calls
+ * thrash_quad_done with the largest positive finite rhw word among them (0 if none). NULL: no
+ * vertex jobs; draw with thrash_drawquad_wf. Nothing else may reach the driver in between. */
+uint32_t *thrash_quad_room(void) {
+    if (!thrash_vjob || worker_up) return NULL;
+    if (r_dirty) { r_snapshot(&R); r_dirty = 0; }
+    return (uint32_t *)vj_room(GFX_TRIS, VJ_QUAD, 6);
+}
+void thrash_quad_done(uint32_t mx) {
+    if ((int32_t)mx > (int32_t)vj_mx) vj_mx = mx;
 }

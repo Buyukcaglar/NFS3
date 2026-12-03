@@ -18,7 +18,7 @@ from ps3env import ROOT, WORK, PSL1GHT_OUT, tool, env  # noqa: E402
 SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runtime/sched.c', 'src/runtime/win_kernel.c',
         'src/runtime/win_misc.c', 'src/runtime/win_sock.c', 'src/platform/net_bsd.c', 'src/online/online.c', 'src/online/tls.c', 'src/runtime/win_user.c', 'src/runtime/win_module.c', 'src/runtime/dinput.c', 'src/runtime/native.c',
         'src/thrash/thrash.c', 'src/sound/eacsnd.c', 'src/platform/ps3/audio_ps3.c',
-        'src/platform/keyq.c', 'src/runtime/autopilot.c', 'src/platform/ps3/plat_ps3.c', 'src/platform/ps3/gfx_ps3.c', 'src/platform/ps3/input_ps3.c', 'src/platform/ps3/main_ps3.c']
+        'src/platform/keyq.c', 'src/runtime/autopilot.c', 'src/platform/ps3/plat_ps3.c', 'src/platform/ps3/gfx_ps3.c', 'src/platform/ps3/spu_vjob.c', 'src/platform/ps3/input_ps3.c', 'src/platform/ps3/main_ps3.c']
 LIBS = ['-lrsx', '-lgcm_sys', '-lio', '-laudio', '-lsysutil', '-lnet', '-lnetctl', '-lsysmodule', '-lrt', '-llv2', '-lm']
 OUT = os.path.join(WORK, 'ps3')
 MBEDTLS = os.path.join(WORK, 'ext', 'mbedtls-3.6.8')   # tools/fetch_deps.py
@@ -58,6 +58,47 @@ def shaders():
     return out
 
 
+SPU_GCC = os.environ.get('NFS3_SPU_GCC', '/usr/local/ps3dev/spu/bin/spu-gcc')   # in WSL (ps3toolchain)
+
+
+def wsl_path(p):
+    p = os.path.abspath(p).replace(os.sep, '/')
+    return '/mnt/%s%s' % (p[0].lower(), p[2:])
+
+
+def spu_programs(out):
+    """src/platform/ps3/spu/vjob_spu.c -> <out>/vjob_spu_program.h (the SPU ELF as a C array), built with the
+    ps3toolchain's spu-gcc in WSL (NFS3_SPU_GCC: its path there)."""
+    src = os.path.join(ROOT, 'src', 'platform', 'ps3', 'spu', 'vjob_spu.c')
+    deps = [src, os.path.join(ROOT, 'src', 'platform', 'ps3', 'spu', 'vjob_ps3.h'), os.path.join(ROOT, 'src', 'thrash', 'vjob.h')]
+    hdr = os.path.join(out, 'vjob_spu_program.h')
+    if os.path.exists(hdr) and os.path.getmtime(hdr) >= max(os.path.getmtime(d) for d in deps):
+        return
+    elf = os.path.join(out, 'vjob_spu.elf')
+    cmd = '%s -O2 -Wall -ffp-contract=off -I/usr/local/ps3dev/spu/include -I%s -o %s %s -L/usr/local/ps3dev/spu/lib -lsputhread' % (
+        SPU_GCC, wsl_path(os.path.join(ROOT, 'src', 'thrash')), wsl_path(elf), wsl_path(src))
+    try:
+        r = subprocess.run(['wsl', '-e', 'bash', '-lc', cmd], capture_output=True, text=True)
+        ok = not r.returncode and os.path.exists(elf)
+        why = r.stdout[-2000:] + r.stderr[-2000:]
+    except OSError as e:
+        ok, why = False, str(e)
+    if not ok:                          # the SPU vertex jobs are optional (USER/vjob): build without them
+        print('SPU program not built (spu-gcc in WSL: %s); this PS3 build has no SPU vertex jobs\n%s' % (SPU_GCC, why))
+        with open(hdr, 'w') as f:
+            f.write('#define VJOB_SPU_MISSING 1\n'
+                    'static const unsigned char vjob_spu_program[16] __attribute__((aligned(128)));\n')
+        return
+    data = open(elf, 'rb').read()
+    with open(hdr, 'w') as f:
+        f.write('/* generated from src/platform/ps3/spu/vjob_spu.c */\n'
+                'static const unsigned char vjob_spu_program[] __attribute__((aligned(128))) = {\n')
+        for i in range(0, len(data), 16):
+            f.write(''.join('0x%02x,' % b for b in data[i:i + 16]) + '\n')
+        f.write('};\n')
+    print('SPU program: %d bytes' % len(data))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--opt', default='-O2')
@@ -70,6 +111,7 @@ def main():
              '-I' + os.path.join(ROOT, 'src', 'x86'), '-I' + os.path.join(ROOT, 'src', 'runtime'),
              '-I' + os.path.join(ROOT, 'src', 'thrash'), '-I' + os.path.join(ROOT, 'src', 'platform'), '-I' + os.path.join(ROOT, 'src', 'online'),
              '-I' + os.path.join(MBEDTLS, 'include'), '-DMBEDTLS_USER_CONFIG_FILE="tls_config.h"', '-I' + inc, '-I' + shaders()]
+    spu_programs(os.path.join(OUT, 'shaders'))
     flags += a.cflags.split()
     gen_flags = ['-include', os.path.join(ROOT, 'src', 'x86', 'x86_trace.h')]
     obj = os.path.join(OUT, 'obj' + a.opt.replace('-', '_'))
