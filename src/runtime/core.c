@@ -412,6 +412,96 @@ static FILE *g_log;                     /* consoles have no stderr: log to a fil
 
 void rt_log_open(const char *path) { g_log = fopen(path, "w"); }
 
+/* ---- port options: USER/port.txt ----------------------------------------------------------- */
+static const char g_cfg_default[] =
+    "# Need for Speed III: Hot Pursuit - options of this port (the game keeps its own in its menus).\n"
+    "# Delete this file to get the defaults back.\n"
+    "\n"
+#if defined(__PPU__)
+    "# Edge smoothing (multisample anti-aliasing): 0 = off, 2 or 4 samples. On the PS3 it costs\n"
+    "# frame rate in busy race scenes (about 40 down to 30 fps with 2), so it starts off.\n"
+    "antialias = 0\n"
+#elif defined(__vita__)
+    "# Edge smoothing (multisample anti-aliasing): 0 = off, 4 samples.\n"
+    "antialias = 0\n"
+#else
+    "# Edge smoothing (multisample anti-aliasing): 0 = off, 2, 4 or 8 samples.\n"
+    "antialias = 4\n"
+#endif
+    "\n"
+    "# Texture filtering: mipmaps = 1 smooths far road and scenery (0 = as the original, sharp but\n"
+    "# shimmering); anisotropy 1..16 keeps the road sharp at low angles (the PS Vita has none).\n"
+    "mipmaps = 1\n"
+#if defined(__PPU__)
+    "anisotropy = 4\n"
+#else
+    "anisotropy = 16\n"
+#endif
+    "\n"
+    "# Controller vibration: off, low or high.\n"
+    "rumble = high\n";
+
+static struct { char key[32], val[64]; } g_cfg[32];
+static int g_ncfg = -1;
+
+static void cfg_parse(const char *text) {
+    while (*text && g_ncfg < 32) {
+        const char *e = strchr(text, '\n'), *eq;
+        size_t len = e ? (size_t)(e - text) : strlen(text);
+        char line[128], *k, *v, *t;
+        if (len >= sizeof line) len = sizeof line - 1;
+        memcpy(line, text, len); line[len] = 0;
+        text += e ? len + 1 : len;
+        if (line[0] == '#' || line[0] == ';' || !(eq = strchr(line, '='))) continue;
+        line[eq - line] = 0;
+        for (k = line; *k == ' ' || *k == '\t'; k++) ;
+        for (t = k + strlen(k); t > k && (t[-1] == ' ' || t[-1] == '\t'); ) *--t = 0;
+        for (v = line + (eq - line) + 1; *v == ' ' || *v == '\t'; v++) ;
+        for (t = v + strlen(v); t > v && (t[-1] == ' ' || t[-1] == '\t' || t[-1] == '\r'); ) *--t = 0;
+        snprintf(g_cfg[g_ncfg].key, sizeof g_cfg[0].key, "%s", k);
+        snprintf(g_cfg[g_ncfg].val, sizeof g_cfg[0].val, "%s", v);
+        g_ncfg++;
+    }
+}
+
+static void cfg_load(void) {
+    char path[1200], *buf;
+    FILE *f;
+    long n;
+    g_ncfg = 0;
+    snprintf(path, sizeof path, "%s/port.txt", g_user_root[0] ? g_user_root : g_host_root);
+    if (!(f = fopen(path, "rb"))) {
+        if ((f = fopen(path, "wb"))) { fwrite(g_cfg_default, 1, sizeof g_cfg_default - 1, f); fclose(f); }
+        cfg_parse(g_cfg_default);
+        return;
+    }
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n < 0 || n > 65536) n = 0;
+    buf = (char *)malloc((size_t)n + 1);
+    n = (long)fread(buf, 1, (size_t)n, f);
+    buf[n] = 0;
+    fclose(f);
+    cfg_parse(buf);
+    free(buf);
+}
+
+const char *rt_cfg_str(const char *key, const char *def) {
+    int i;
+    const char *env;
+    char name[48];
+    snprintf(name, sizeof name, "NFS3_CFG_%s", key);       /* tests: NFS3_CFG_antialias=0 and so on */
+    if ((env = getenv(name))) return env;
+    if (g_ncfg < 0) cfg_load();
+    for (i = g_ncfg - 1; i >= 0; i--)
+        if (!strcmp(g_cfg[i].key, key)) return g_cfg[i].val;
+    return def;
+}
+
+int rt_cfg_int(const char *key, int def) {
+    const char *v = rt_cfg_str(key, NULL);
+    return v && *v ? atoi(v) : def;
+}
+
 void rt_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

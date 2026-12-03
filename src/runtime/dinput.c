@@ -7,6 +7,7 @@
  * The game's default joystick setup steers with X and drives with Y (forward = gas), as on a 1999
  * stick; on the pad Y therefore carries the triggers (R2 gas, L2 brake), and the left stick only
  * steers. Z and Rz report L2 and R2 alone for anyone remapping in the game's options. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -326,6 +327,7 @@ static void osk_tick(void) {
 static void pump_all(void) { pump_key_msgs(); osk_tick(); }
 __attribute__((constructor)) static void hook_key_msgs(void) { rt_input_hook = pump_all; }
 
+static void rumble_state(void);
 static void sample(void) {
     uint8_t dik;
     int down, i, k;
@@ -355,6 +357,7 @@ static void sample(void) {
         }
         d->have_last = 1;
     }
+    rumble_state();
 }
 
 /* ---- force feedback ------------------------------------------------------------------ */
@@ -368,7 +371,107 @@ typedef struct Effect {
 } Effect;
 #define MAX_EFFECTS 64
 static Effect g_eff[MAX_EFFECTS];
-static float g_large, g_small;
+static float g_large, g_small;          /* last sent to the pad */
+static float g_game_large, g_game_small;   /* the game's own effects */
+static float g_fx_large, g_fx_small;    /* the port's effects from the race (rumble_state) */
+
+/* USER/port.txt rumble = off | low | high: off sends nothing, low halves everything and keeps only
+ * the port's impact effect, high is the game's full strength plus every effect below */
+static int rumble_level(void) {
+    static int lv = -1;
+    if (lv < 0) {
+        const char *v = rt_cfg_str("rumble", "high");
+        lv = !strcmp(v, "off") || !strcmp(v, "0") ? 0 : !strcmp(v, "low") || !strcmp(v, "1") ? 1 : 2;
+        rt_log("input: rumble %s", lv == 0 ? "off" : lv == 1 ? "low" : "high");
+    }
+    return lv;
+}
+
+static void rumble_out(void) {
+    int lv = rumble_level();
+    float k = lv == 2 ? 1.0f : lv == 1 ? 0.5f : 0.0f;
+    float large = (g_game_large > g_fx_large ? g_game_large : g_fx_large) * k;
+    float small = (g_game_small > g_fx_small ? g_game_small : g_fx_small) * k;
+    if (large > 1) large = 1;
+    if (small > 1) small = 1;
+    if (large != g_large || small != g_small) {
+        g_large = large; g_small = small;
+        input_rumble(large, small);
+    }
+}
+
+/* Rumble from the race itself, on top of the game's four force-feedback effects (which cover only
+ * a few crashes): read from the player's car (the addresses autopilot.c documents), sampled at most
+ * every 25 ms of host time.
+ *   impact   a speed change no brake can make (above 30 m/s^2: walls, cars, hard landings): a large
+ *            motor pulse by its size, fading over 0.25 s
+ *   slip     the car moving sideways to its heading at speed (skids, slides, handbrake turns): the
+ *            small motor (high only)
+ *   rough    up-and-down jolts of the body (off the road, kerbs, bumps): a short large motor kick
+ *            (high only)
+ * Nothing outside a race, and nothing while the car stands still (pause, replays at rest). */
+#define RS_CAR 0x5e1124u
+#define RS_ROAD 0x5dd93cu
+#define RS_NODES 0x5dd940u
+static void rumble_state(void) {
+    static uint32_t last_ms, have;
+    static float pvx, pvy, pvz, pulse, kick;
+    uint32_t now = plat_ticks_ms(), n, node;
+    float vx, vy, vz, fx, fz, dt, a, v, lat, slip, decay;
+    int lv = rumble_level();
+    if (!lv) return;
+    if (last_ms && now - last_ms < 25) return;
+    dt = last_ms ? (now - last_ms) / 1000.0f : 0.025f;
+    last_ms = now;
+    if (dt > 0.2f) have = 0;            /* a long gap (loading, menus): start over */
+    decay = expf(-dt / 0.25f);
+    pulse *= decay; kick *= expf(-dt / 0.08f);
+    n = LD32(RS_NODES); node = LD32(RS_CAR);
+    if (!rt_race_display || LD32(RS_ROAD) < 0x10000u || n < 16u || n > 20000u || node >= n) {
+        have = 0;
+        if (g_fx_large != 0 || g_fx_small != 0) { g_fx_large = g_fx_small = 0; pulse = kick = 0; rumble_out(); }
+        return;
+    }
+    vx = LDF32(RS_CAR + 0xa0); vy = LDF32(RS_CAR + 0xa4); vz = LDF32(RS_CAR + 0xa8);
+    fx = LDF32(RS_CAR + 0xd4); fz = LDF32(RS_CAR + 0xdc);
+    if (!(fabsf(vx) < 200 && fabsf(vy) < 200 && fabsf(vz) < 200)) return;
+    if (have) {
+        float dvx = vx - pvx, dvy = vy - pvy, dvz = vz - pvz;
+        a = sqrtf(dvx * dvx + dvy * dvy + dvz * dvz) / dt;
+        if (a > 30.0f) { float p = (a - 30.0f) / 120.0f; if (p > 1) p = 1; if (p > pulse) pulse = p; }
+        if (lv == 2 && fabsf(dvy) / dt > 40.0f) {   /* a vertical jolt, well beyond crests and dips */
+            float k2 = (fabsf(dvy) / dt - 40.0f) / 80.0f; if (k2 > 0.6f) k2 = 0.6f; if (k2 > kick) kick = k2;
+        }
+    }
+    pvx = vx; pvy = vy; pvz = vz; have = 1;
+    v = sqrtf(vx * vx + vz * vz);
+    slip = 0;
+    if (lv == 2 && v > 8.0f && fx * fx + fz * fz > 0.25f) {
+        float fl = sqrtf(fx * fx + fz * fz);
+        lat = fabsf(vx * fz - vz * fx) / (v * fl);   /* sine of the slip angle */
+        if (lat > 0.17f) { slip = (lat - 0.17f) / 0.35f; if (slip > 1) slip = 1; slip *= v > 20.0f ? 1.0f : (v - 8.0f) / 12.0f; }
+    }
+    g_fx_large = pulse > kick ? pulse : kick;
+    g_fx_small = slip;
+    if (g_fx_large < 0.02f) g_fx_large = 0;
+    {   /* the log shows the effects at work: peaks every 10 s of racing */
+        static uint32_t t0;
+        static float pk_pulse, pk_kick, pk_slip;
+        static uint32_t n_all, n_large, n_small;
+        n_all++; n_large += g_fx_large > 0.15f; n_small += g_fx_small > 0.25f;
+        if (pulse > pk_pulse) pk_pulse = pulse;
+        if (kick > pk_kick) pk_kick = kick;
+        if (slip > pk_slip) pk_slip = slip;
+        if (!t0) t0 = now;
+        if (now - t0 >= 10000) {
+            if (pk_pulse > 0 || pk_kick > 0 || pk_slip > 0)
+                rt_log("rumble: race effects, peak impact %.2f, jolt %.2f, slip %.2f; large motor on %u%%, small %u%% of the time",
+                       (double)pk_pulse, (double)pk_kick, (double)pk_slip, n_all ? n_large * 100 / n_all : 0, n_all ? n_small * 100 / n_all : 0);
+            pk_pulse = pk_kick = pk_slip = 0; t0 = now; n_all = n_large = n_small = 0;
+        }
+    }
+    rumble_out();
+}
 
 static void update_rumble(void) {
     float large = 0, small = 0, gain = 1.0f;
@@ -385,12 +488,9 @@ static void update_rumble(void) {
         if (e->kind == 2 && e->period_us && e->period_us < 60000) small += m;   /* fast buzz: small motor */
         else if (e->kind <= 2) large += m;
     }
-    if (large > 1) large = 1;
-    if (small > 1) small = 1;
-    if (large != g_large || small != g_small) {
-        g_large = large; g_small = small;
-        input_rumble(large, small);
-    }
+    g_game_large = large > 1 ? 1 : large;
+    g_game_small = small > 1 ? 1 : small;
+    rumble_out();
 }
 
 static void read_effect(Effect *e, uint32_t p, uint32_t flags) {

@@ -64,7 +64,11 @@ void gfx_present(int vsync);
 GfxVertex *gfx_vertex_space(uint32_t n);
 void gfx_vertex_touch(GfxVertex *v, uint32_t n);
 
-/* textures: RGBA words; levels are uploaded one by one, level 0 first */
+/* textures: RGBA words; levels are uploaded one by one, level 0 first. levels | GFX_TEX_AUTOMIP: the
+ * game gave one level and the driver made the smaller ones (power-of-two sizes only); the renderer
+ * filters such a texture trilinearly (and anisotropically where it can) whenever the game asks for
+ * linear filtering, whatever the game's mip filter state says. */
+#define GFX_TEX_AUTOMIP 0x100u
 int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels);
 void gfx_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_t *argb);
 void gfx_tex_free(int id);

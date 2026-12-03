@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Port options file** `USER/port.txt`, written with explanations on the first start (delete it to
+  get the defaults back).
+- **Texture filtering:** mipmaps for the game's textures, so far road and scenery no longer shimmer;
+  trilinear filtering on every platform, anisotropic filtering on Windows (16x) and PS3 (4x).
+- **Anti-aliasing:** 4x on Windows by default; 2x or 4x on PS3 and 4x on PS Vita as options (off by
+  default there, since it costs frame rate).
+- **Rumble:** strength option (`rumble = off`, `low` or `high`), and new effects from the race itself:
+  impacts and hard landings, tyre slip, and jolts off the road.
+
 ## 1.0: first release, 2026-12-03
 
 - **Platforms:** native port of Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1, for

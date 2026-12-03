@@ -57,6 +57,23 @@ Everything here applies to every platform unless a platform is named.
   - PS3 and PS Vita: typed with the system's on-screen keyboard.
   - Windows: typed with the keyboard.
 
+## Port options (after v1.0)
+
+`USER/port.txt` (in the save folder below) holds the port's own options; the game keeps its own in
+its menus. The file is written with explanations on the first start; delete it to get the defaults
+back.
+
+| Option | Values | Default |
+|---|---|---|
+| `antialias` | `0` off, `2`, `4` (Windows also `8`) samples; PS Vita `0` or `4` | Windows 4, PS3 0, PS Vita 0 |
+| `mipmaps` | `1` smooth far textures, `0` as the original | 1 |
+| `anisotropy` | `1` to `16` (not on PS Vita) | Windows 16, PS3 4 |
+| `rumble` | `off`, `low`, `high` | high |
+
+With `rumble = high` the pad also rumbles from the race itself, on top of the game's own force
+feedback: impacts and hard landings (large motor), tyre slip in skids and slides (small motor), and
+jolts off the road. `low` halves the strength and keeps only the impacts.
+
 ## Saves
 
 - **What is saved:** settings, records, player history, tournaments, knockouts, ghosts and replays.

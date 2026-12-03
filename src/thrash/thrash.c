@@ -81,7 +81,44 @@ typedef struct Tex {
     uint32_t guest;
     int gfx;
     uint32_t w, h, format, levels, palette;
+    uint32_t auto_levels;               /* > 1: the driver makes this many levels from the game's one */
 } Tex;
+
+/* Mipmaps for the game's textures (it gives none): far road and scenery no longer shimmer.
+ * mipmaps = 0 in USER/port.txt turns it off. */
+static uint32_t automip_levels(uint32_t w, uint32_t h, uint32_t game_levels) {
+    static int on = -1;
+    uint32_t n = 1;
+    if (on < 0) { on = rt_cfg_int("mipmaps", 1) != 0; rt_log("thrash: mipmaps %s", on ? "on" : "off"); }
+    if (!on || game_levels != 1 || w < 8 || h < 8 || (w & (w - 1)) || (h & (h - 1))) return 0;
+    while ((w | h) > 1) { w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1; n++; }
+    return n;
+}
+
+/* The next level down of a w x h level (each side halved, at least 1). Colour-keyed textures (every
+ * alpha 0 or 255) keep their cut-outs: a texel is opaque when at least two of its four sources are,
+ * with their average colour, so far trees and fences keep their shape under the game's alpha test
+ * instead of fading out. Other textures (smoke, glows) average colour weighted by alpha, and alpha. */
+static void mip_down(const uint32_t *src, uint32_t w, uint32_t h, uint32_t *dst, int keyed) {
+    uint32_t W = w > 1 ? w >> 1 : 1, H = h > 1 ? h >> 1 : 1, x, y;
+    for (y = 0; y < H; y++)
+        for (x = 0; x < W; x++) {
+            uint32_t xs[2] = {x * 2, w > 1 ? x * 2 + 1 : x * 2}, ys[2] = {y * 2, h > 1 ? y * 2 + 1 : y * 2};
+            uint32_t r = 0, g = 0, b = 0, a = 0, wsum = 0, opaque = 0, i, j;
+            for (j = 0; j < 2; j++)
+                for (i = 0; i < 2; i++) {
+                    uint32_t c = src[ys[j] * w + xs[i]], al = c >> 24;
+                    uint32_t wt = keyed ? (al > 16 ? 1 : 0) : al;
+                    opaque += al > 16;
+                    r += ((c >> 16) & 255) * wt; g += ((c >> 8) & 255) * wt; b += (c & 255) * wt;
+                    a += al; wsum += wt;
+                }
+            if (keyed) a = opaque >= 2 ? 255 : 0;
+            else a = (a + 2) / 4;
+            dst[y * W + x] = wsum ? (a << 24) | ((r + wsum / 2) / wsum) << 16 | ((g + wsum / 2) / wsum) << 8 | ((b + wsum / 2) / wsum)
+                                  : 0;
+        }
+}
 
 static struct {
     int ready;
@@ -468,6 +505,22 @@ static void tex_upload(Tex *t, uint32_t pixels, uint32_t pal) {
             }
         }
         gfx_tex_upload(t->gfx, level, w, h, buf);
+        if (!level && t->auto_levels > 1) {           /* the smaller levels, made from this one */
+            uint32_t *a = buf, *b = (uint32_t *)malloc((size_t)(w / 2 ? w / 2 : 1) * (h / 2 ? h / 2 : 1) * 4), l, lw = w, lh = h;
+            int keyed = 1;
+            for (i = 0; i < n && keyed; i++) keyed = (buf[i] >> 24) == 0 || (buf[i] >> 24) == 255;
+            for (l = 1; l < t->auto_levels; l++) {
+                uint32_t *tmp;
+                mip_down(a, lw, lh, b, keyed);
+                lw = lw > 1 ? lw >> 1 : 1; lh = lh > 1 ? lh >> 1 : 1;
+                bleed(b, lw, lh);
+                gfx_tex_upload(t->gfx, l, lw, lh, b);
+                tmp = a; a = b; b = tmp;
+                if (l == 1) b = (uint32_t *)malloc((size_t)lw * lh * 4);   /* buf stays level 0's; the two others swap */
+            }
+            if (a != buf) free(a);
+            if (b != buf) free(b);
+        }
         off += n * bpp;
         w >>= 1; h >>= 1;
     }
@@ -1013,7 +1066,8 @@ API(talloc) {
     t = &T.tex[T.ntex++];
     t->guest = g; t->w = w; t->h = h; t->format = format; t->palette = palette;
     t->levels = mips ? mips : 1;
-    t->gfx = gfx_tex_new(w, h, t->levels);
+    t->auto_levels = automip_levels(w, h, t->levels);
+    t->gfx = gfx_tex_new(w, h, t->auto_levels ? t->auto_levels | GFX_TEX_AUTOMIP : t->levels);
     ST32(g + 4, w); ST32(g + 8, h); ST32(g + 12, format & 0xFF); ST32(g + 16, palette); ST32(g + 20, mips);
     ST32(g + 24, (state >> 16) & 0xFFFF);
     ST32(g + 60, (uint32_t)T.ntex);

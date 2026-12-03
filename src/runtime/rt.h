@@ -74,6 +74,10 @@ void rt_dump(Cpu *c);
 void rt_sched_dump(void);    /* every guest thread and its wait state, to the log */   /* registers, stack and recent functions to the log */
 void rt_log(const char *fmt, ...);
 void rt_log_open(const char *path);
+/* The port's own options (core.c): USER/port.txt, "key = value" lines, written with the defaults and
+ * their explanations when missing. rt_cfg_str returns def when the key is absent. */
+const char *rt_cfg_str(const char *key, const char *def);
+int rt_cfg_int(const char *key, int def);
 void rt_start(const X86Module *m, const char *host_root);
 void rt_fatal(Cpu *c, const char *fmt, ...);
 extern int g_log_api;                           /* trace API calls */

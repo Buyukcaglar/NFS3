@@ -4,7 +4,12 @@
  * between host threads (runtime/sched.c). So a dedicated render thread owns the window, the context
  * and event handling, and the gfx_* calls queue commands for it. The game renders into an
  * offscreen target of the console's output size (1920x1080 by default, NFS3_RES=WxH to change),
- * which is scaled into the window, so the PC build shows what the console build renders. */
+ * which is scaled into the window, so the PC build shows what the console build renders.
+ *
+ * Anti-aliasing (USER/port.txt antialias = 2/4/8): the display-sized target is multisampled and
+ * resolved into a plain one (rfbo) at present and before a read; the mode-sized menu target stays
+ * plain. Textures the driver gave mipmaps (GFX_TEX_AUTOMIP) are filtered trilinearly and
+ * anisotropically (anisotropy = 1..16) when the game asks for linear filtering. */
 #include <SDL2/SDL.h>
 #include <epoxy/gl.h>
 #include <stdio.h>
@@ -47,6 +52,9 @@ static struct {
     SDL_Window *win;
     SDL_GLContext ctx;
     GLuint fbo, color, depth, prog, screen_tex;
+    GLuint rfbo, rcolor;                 /* antialias: the resolved display target (fbo is multisampled) */
+    int samples;
+    float aniso;
     /* gfx_target: the surface drawn to (TW x TH: the display, or a mode-sized one in sfbo) and
      * where a mode-sized one is shown on the display (dx, dy, dw, dh, top-left origin) */
     uint32_t TW, TH;
@@ -54,7 +62,7 @@ static struct {
     int small, dx, dy, dw, dh;
     GLint u_scale, u_textured, u_texop, u_fog, u_fogcol, u_spec, u_atest, u_aref, u_afunc;
     GLuint tex[MAX_TEX];
-    uint8_t tex_linear[MAX_TEX], tex_addr[MAX_TEX], tex_mip[MAX_TEX], tex_levels[MAX_TEX];
+    uint8_t tex_linear[MAX_TEX], tex_addr[MAX_TEX], tex_mip[MAX_TEX], tex_levels[MAX_TEX], tex_auto[MAX_TEX];
     int sx0, sy0, sx1, sy1;
 } G;
 
@@ -158,18 +166,41 @@ static void gl_setup(void) {
     glUniform2f(G.u_scale, 2.0f / (float)G.W, 2.0f / (float)G.H);
     G.TW = G.W; G.TH = G.H;
 
-    /* offscreen target at the console's output size */
-    glGenTextures(1, &G.color);
-    glBindTexture(GL_TEXTURE_2D, G.color);
+    /* offscreen target at the console's output size; multisampled when anti-aliasing is on */
+    {
+        GLint max_samples = 0;
+        int want = rt_cfg_int("antialias", 4);
+        glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
+        G.samples = want <= 1 ? 0 : want > max_samples ? max_samples : want;
+        if (G.samples < 2) G.samples = 0;
+        G.aniso = 1.0f;
+        if (epoxy_gl_version() >= 46 || epoxy_has_gl_extension("GL_EXT_texture_filter_anisotropic") ||
+            epoxy_has_gl_extension("GL_ARB_texture_filter_anisotropic")) {
+            GLfloat max_aniso = 1.0f;
+            glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_aniso);
+            G.aniso = (float)rt_cfg_int("anisotropy", 16);
+            if (G.aniso > max_aniso) G.aniso = max_aniso;
+            if (G.aniso < 1.0f) G.aniso = 1.0f;
+        }
+        rt_log("gfx: anti-aliasing %dx, anisotropic filtering %gx", G.samples ? G.samples : 1, (double)G.aniso);
+    }
+    glGenTextures(1, &G.rcolor);
+    glBindTexture(GL_TEXTURE_2D, G.rcolor);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)G.W, (GLsizei)G.H, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glGenFramebuffers(1, &G.rfbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, G.rfbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, G.rcolor, 0);
+    glGenRenderbuffers(1, &G.color);
+    glBindRenderbuffer(GL_RENDERBUFFER, G.color);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, G.samples, GL_RGBA8, (GLsizei)G.W, (GLsizei)G.H);
     glGenRenderbuffers(1, &G.depth);
     glBindRenderbuffer(GL_RENDERBUFFER, G.depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, (GLsizei)G.W, (GLsizei)G.H);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, G.samples, GL_DEPTH_COMPONENT24, (GLsizei)G.W, (GLsizei)G.H);
     glGenFramebuffers(1, &G.fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, G.color, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, G.color);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, G.depth);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) rt_fatal(NULL, "GL framebuffer incomplete");
     glViewport(0, 0, (GLsizei)G.W, (GLsizei)G.H);
@@ -203,7 +234,8 @@ static const GLenum CMP[8] = { GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATE
 
 static void tex_params(int id, const GfxState *s) {
     GLenum wrap = s->address == GFX_ADDR_WRAP ? GL_REPEAT : s->address == GFX_ADDR_MIRROR ? GL_MIRRORED_REPEAT : GL_CLAMP_TO_EDGE;
-    int mip = G.tex_levels[id] > 1 ? s->mip : 0;
+    /* mipmaps the driver made: trilinear whenever the game filters linearly; point stays point */
+    int mip = G.tex_auto[id] ? (s->linear ? 3 : 0) : G.tex_levels[id] > 1 ? s->mip : 0;
     if (G.tex_linear[id] == s->linear + 1 && G.tex_addr[id] == s->address + 1 && G.tex_mip[id] == mip + 1) return;
     G.tex_linear[id] = (uint8_t)(s->linear + 1);
     G.tex_addr[id] = (uint8_t)(s->address + 1);
@@ -354,26 +386,37 @@ static void set_target(const Cmd *c) {
     bind_target();
 }
 
+/* the display target's samples averaged into rfbo (the plain image presents and reads use) */
+static void resolve(void) {
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, G.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, G.rfbo);
+    glBlitFramebuffer(0, 0, (GLint)G.W, (GLint)G.H, 0, 0, (GLint)G.W, (GLint)G.H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glEnable(GL_SCISSOR_TEST);
+}
+
 static void present(int vsync) {
     int ww, wh, dw, dh, dx, dy;
+    GLuint out = G.fbo;                 /* the plain display-sized image */
     if (G.small) {                      /* the mode-sized surface, scaled into the display one */
+        out = G.rfbo;
         glDisable(GL_SCISSOR_TEST);
-        glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, out);
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, G.sfbo);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, G.fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, out);
         glBlitFramebuffer(0, 0, (GLint)G.TW, (GLint)G.TH, G.dx, (GLint)G.H - G.dy - G.dh, G.dx + G.dw, (GLint)G.H - G.dy,
                           GL_COLOR_BUFFER_BIT, GL_LINEAR);
-    }
-    glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
+    } else if (G.samples) { resolve(); out = G.rfbo; }
+    glBindFramebuffer(GL_FRAMEBUFFER, out);
     maybe_shot();
     SDL_GL_GetDrawableSize(G.win, &ww, &wh);
     /* letterbox into the window, keeping the output's aspect ratio */
     if ((int64_t)ww * G.H > (int64_t)wh * G.W) { dh = wh; dw = (int)((int64_t)wh * G.W / G.H); }
     else { dw = ww; dh = (int)((int64_t)ww * G.H / G.W); }
     dx = (ww - dw) / 2; dy = (wh - dh) / 2;
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, G.fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, out);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 1);
@@ -409,9 +452,11 @@ static void execute(Cmd *c) {
     case C_TEXNEW:
         glGenTextures(1, &G.tex[c->i[0]]);
         glBindTexture(GL_TEXTURE_2D, G.tex[c->i[0]]);
-        G.tex_levels[c->i[0]] = (uint8_t)c->i[3];
+        G.tex_levels[c->i[0]] = (uint8_t)(c->i[3] & 0xFF);
+        G.tex_auto[c->i[0]] = (c->i[3] & GFX_TEX_AUTOMIP) != 0;
         G.tex_linear[c->i[0]] = G.tex_addr[c->i[0]] = G.tex_mip[c->i[0]] = 0;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, c->i[3] - 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (c->i[3] & 0xFF) - 1);
+        if (G.tex_auto[c->i[0]] && G.aniso > 1.0f) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, G.aniso);
         break;
     case C_TEXUP:
         glBindTexture(GL_TEXTURE_2D, G.tex[c->i[0]]);
@@ -421,9 +466,11 @@ static void execute(Cmd *c) {
     case C_READ: {
         uint32_t *out = (uint32_t *)c->data, row;
         uint32_t *tmp = (uint32_t *)malloc((size_t)G.TW * G.TH * 4);
+        if (!G.small && G.samples) { resolve(); glBindFramebuffer(GL_READ_FRAMEBUFFER, G.rfbo); }
         glReadPixels(0, 0, (GLsizei)G.TW, (GLsizei)G.TH, GL_BGRA, GL_UNSIGNED_BYTE, tmp);
         for (row = 0; row < G.TH; row++) memcpy(out + row * G.TW, tmp + (G.TH - 1 - row) * G.TW, G.TW * 4);
         free(tmp);
+        bind_target();
         c->data = NULL;
         break;
     }

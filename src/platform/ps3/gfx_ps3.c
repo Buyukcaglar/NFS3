@@ -10,7 +10,16 @@
  * stage, specular and fog, with the per-draw state handed down from vertex-program constants.
  * Alpha test, depth test and blending are the RSX's fixed-function units. Untextured draws use a
  * white 1x1 texture. Textures live in local memory as linear A8R8G8B8 (a big-endian 0xAARRGGBB
- * word already has that byte order); only level 0 is kept.
+ * word already has that byte order); only level 0 is kept. Textures the driver made mipmaps for
+ * (GFX_TEX_AUTOMIP, power-of-two sizes) are swizzled instead, with their levels after each other
+ * unpadded: the RSX samples mip levels only from swizzled textures. They are filtered trilinearly
+ * and anisotropically (USER/port.txt anisotropy) when the game filters linearly.
+ *
+ * Anti-aliasing (USER/port.txt antialias = 2 or 4): the display-sized render target is a
+ * multisampled surface (2: two samples side by side, storage 2w x h; 4: 2w x 2h). It is resolved
+ * by the RSX scaler, which at a ratio of 2 with bilinear filtering averages each pixel's samples,
+ * into the back buffer at present and into the plain target before frame reads; frame writes are
+ * scaled up into it. The scaler works in tiles of at most 960 texels a side.
  *
  * Vertices go to a ring in RSX-mapped main memory that restarts after each present, when the RSX
  * has finished everything. Display setup as in the NFSSE PS3 host. */
@@ -55,6 +64,11 @@ static u32 s_off, s_depth, s_bytes, out_x, out_y, out_w, out_h;
 static u32 *s_mem;
 static int bars;                        /* display buffers still to clear around the scaled picture */
 static u32 rt_off, depth_off;           /* render target and depth buffer (local memory) */
+/* anti-aliasing: aa_mode is the surface's GCM_SURFACE_* sample layout (0: off), aa_sx x aa_sy the
+ * samples per pixel in storage; aa_on while the multisampled target is the one drawn to */
+static u32 aa_mode, aa_sx = 1, aa_sy = 1, aa_off, aa_depth, aa_pitch;
+static int aa_on;
+static u32 aniso = GCM_TEXTURE_MAX_ANISO_1;
 static u32 *rt_mem;                     /* the render target as the PPU sees it (slow to read) */
 static u32 *img;                        /* CPU image (main memory) for frame locks, top row first */
 static u32 img_off;
@@ -72,14 +86,14 @@ static u32 fp_off;
 static rsxProgramConst *c_scale, *c_op, *c_flags, *c_fogcol;
 static int a_pos, a_col, a_spec, a_uv, u_tex;
 
-/* Textures are linear, level 0 only: the game allocates none with mip levels. */
-typedef struct { void *mem; u32 off, w, h, pitch; } Tex;
+/* Textures are linear, level 0 only, unless the driver made mipmaps (swizzled, levels > 1). */
+typedef struct { void *mem; u32 off, w, h, pitch, levels; } Tex;
 static Tex tex[MAX_TEX];
 static u32 white_off;
 
 /* state as last sent to the RSX, so unchanged state is not sent again */
 static struct {
-    int valid, tex, blend, bfn, atest, afunc, aref, dtest, dwrite, dfunc, linear, addr, tex_modes;
+    int valid, tex, blend, bfn, atest, afunc, aref, dtest, dwrite, dfunc, linear, addr, tex_modes, aniso;
     u32 attr_off;                       /* the vertex attributes are bound at this ring offset (0: not bound) */
     float op[4], flags[4], fog[4], scale[4];
 } cur;
@@ -103,6 +117,51 @@ static void on_flip(const u32 head) {
 static void set_surface(void);
 static int sx0, sy0, sx1, sy1;
 static void scissor(int x0, int y0, int x1, int y1);
+/* One RSX method PSL1GHT has no call for: a NOP reserves the room (and wraps the buffer when needed),
+ * then becomes the method. */
+static void raw_method(u32 method, u32 value) {
+    rsxSetNopCommand(ctx, 2);
+    ctx->current[-2] = (1u << 18) | method;
+    ctx->current[-1] = value;
+}
+/* NV4097_SET_ANTI_ALIASING_CONTROL: bit 0 multisampling on, bits 16-31 the sample mask */
+static void aa_control(int on) { raw_method(0x1d7c, on ? 0xFFFF0001u : 0xFFFF0000u); }
+
+/* Rows ly0..ly1 (pixels of the logical w-wide image) from one A8R8G8B8 image to another, scaled by
+ * the RSX in tiles: each logical pixel is ssx x ssy texels in the source and dsx x dsy in the
+ * destination. Shrinking by 2 with bilinear filtering samples exactly between two texels and
+ * averages them (the resolve); growing uses nearest. */
+static void scale_rows(u8 mode, u32 src, u32 spitch, u32 ssx, u32 ssy, u32 dst, u32 dpitch, u32 dsx, u32 dsy,
+                       u32 w, u32 ly0, u32 ly1) {
+    const u32 L = 480;                  /* logical tile side: at most 960 texels, 64-byte aligned columns */
+    gcmTransferScale sc;
+    gcmTransferSurface su;
+    u32 lx, ly;
+    rsxSetTransferScaleMode(ctx, mode, GCM_TRANSFER_SURFACE);
+    for (ly = ly0; ly < ly1; ly += L)
+        for (lx = 0; lx < w; lx += L) {
+            u32 lw = w - lx < L ? w - lx : L, lh = ly1 - ly < L ? ly1 - ly : L;
+            memset(&sc, 0, sizeof sc);
+            sc.conversion = GCM_TRANSFER_CONVERSION_TRUNCATE;
+            sc.format = GCM_TRANSFER_SCALE_FORMAT_A8R8G8B8;
+            sc.operation = GCM_TRANSFER_OPERATION_SRCCOPY;
+            sc.clipX = 0; sc.clipY = 0; sc.clipW = (u16)(lw * dsx); sc.clipH = (u16)(lh * dsy);
+            sc.outX = 0; sc.outY = 0; sc.outW = (u16)(lw * dsx); sc.outH = (u16)(lh * dsy);
+            sc.ratioX = rsxGetFixedSint32((float)ssx / (float)dsx);
+            sc.ratioY = rsxGetFixedSint32((float)ssy / (float)dsy);
+            sc.inW = (u16)(lw * ssx); sc.inH = (u16)(lh * ssy);
+            sc.pitch = (u16)spitch;
+            sc.origin = GCM_TRANSFER_ORIGIN_CENTER;
+            sc.interp = ssx > dsx || ssy > dsy ? GCM_TRANSFER_INTERPOLATOR_LINEAR : GCM_TRANSFER_INTERPOLATOR_NEAREST;
+            sc.offset = src + ly * ssy * spitch + lx * ssx * 4u;
+            memset(&su, 0, sizeof su);
+            su.format = GCM_TRANSFER_SURFACE_FORMAT_A8R8G8B8;
+            su.pitch = (u16)dpitch;
+            su.offset = dst + ly * dsy * dpitch + lx * dsx * 4u;
+            rsxSetTransferScaleSurface(ctx, &sc, &su);
+        }
+}
+
 static void copy_rows(u8 mode, u32 dst, u32 src, u32 y0, u32 n) {    /* images of the current surface's size */
     rsxSetTransferImage(ctx, mode, dst, t_pitch, 0, y0, src, t_pitch, 0, y0, tw, n, 4);
     /* after a transfer the RSX no longer draws until the surface is set up again (found on
@@ -142,9 +201,10 @@ static void set_surface(void) {
     sf.colorLocation[0] = GCM_LOCATION_RSX; sf.colorOffset[0] = t_off; sf.colorPitch[0] = t_pitch;
     for (i = 1; i < 4; i++) { sf.colorLocation[i] = GCM_LOCATION_RSX; sf.colorOffset[i] = 0; sf.colorPitch[i] = 64; }
     sf.depthFormat = GCM_SURFACE_ZETA_Z24S8; sf.depthLocation = GCM_LOCATION_RSX; sf.depthOffset = t_depth; sf.depthPitch = t_pitch;
-    sf.type = GCM_SURFACE_TYPE_LINEAR; sf.antiAlias = GCM_SURFACE_CENTER_1;
+    sf.type = GCM_SURFACE_TYPE_LINEAR; sf.antiAlias = aa_on ? (u8)aa_mode : GCM_SURFACE_CENTER_1;
     sf.width = (u16)tw; sf.height = (u16)th; sf.x = 0; sf.y = 0;
     rsxSetSurface(ctx, &sf);
+    aa_control(aa_on);
     rsxSetColorMask(ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
     rsxSetColorMaskMrt(ctx, 0);
     rsxSetCullFaceEnable(ctx, GCM_FALSE);
@@ -245,6 +305,36 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     *width = disp_w;
     *height = disp_h;
     self_test();
+    {   /* anti-aliasing and anisotropic filtering (USER/port.txt), after the self-test on the plain target */
+        int a = rt_cfg_int("antialias", 0), n = rt_cfg_int("anisotropy", 4);
+        aniso = n >= 16 ? GCM_TEXTURE_MAX_ANISO_16 : n >= 12 ? GCM_TEXTURE_MAX_ANISO_12 : n >= 10 ? GCM_TEXTURE_MAX_ANISO_10
+              : n >= 8 ? GCM_TEXTURE_MAX_ANISO_8 : n >= 6 ? GCM_TEXTURE_MAX_ANISO_6 : n >= 4 ? GCM_TEXTURE_MAX_ANISO_4
+              : n >= 2 ? GCM_TEXTURE_MAX_ANISO_2 : GCM_TEXTURE_MAX_ANISO_1;
+        if (a >= 2) {
+            u32 bytes;
+            void *c, *d;
+            aa_mode = a >= 4 ? GCM_SURFACE_SQUARE_ROTATED_4 : GCM_SURFACE_DIAGONAL_CENTERED_2;
+            aa_sx = 2; aa_sy = a >= 4 ? 2 : 1;
+            aa_pitch = disp_w * 4u * aa_sx;
+            bytes = aa_pitch * disp_h * aa_sy;
+            c = rsxMemalign(64, bytes); d = rsxMemalign(64, bytes);
+            if (c && d) {
+                memset(c, 0, bytes);
+                rsxAddressToOffset(c, &aa_off); rsxAddressToOffset(d, &aa_depth);
+                tw = disp_w; th = disp_h; t_pitch = aa_pitch; t_off = aa_off; t_depth = aa_depth;
+                aa_on = 1;
+                set_surface();
+                rsxClearSurface(ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A | GCM_CLEAR_Z | GCM_CLEAR_S);
+                wait_label();
+            } else {
+                if (c) rsxFree(c);
+                if (d) rsxFree(d);
+                aa_mode = 0; aa_sx = aa_sy = 1;
+                rt_log("gfx: no RSX memory for anti-aliasing");
+            }
+        }
+        rt_log("gfx: anti-aliasing %ux, anisotropic filtering level %u", aa_on ? aa_sx * aa_sy : 1, aniso);
+    }
     rt_log("gfx: RSX display %ux%u (resolution id %d); programs %s, attribs %d %d %d %d, texture unit %d", disp_w, disp_h, r,
            c_scale && c_op && c_flags && c_fogcol ? "ready" : "MISSING CONSTANTS", a_pos, a_col, a_spec, a_uv, u_tex);
 }
@@ -324,8 +414,10 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
         bars = 2;
     } else {
         tw = disp_w; th = disp_h; t_pitch = pitch; t_off = rt_off; t_depth = depth_off; t_mem = rt_mem;
+        if (aa_mode) { t_pitch = aa_pitch; t_off = aa_off; t_depth = aa_depth; }
         small = 0;
     }
+    aa_on = !small && aa_mode;
     sx0 = 0; sy0 = 0; sx1 = (int)tw; sy1 = (int)th;
     set_surface();
     rt_log("gfx: drawing to %ux%u%s", tw, th, small ? ", scaled to the display at present" : "");
@@ -347,6 +439,7 @@ static void present_scaled(u32 fb) {
         sf.type = GCM_SURFACE_TYPE_LINEAR; sf.antiAlias = GCM_SURFACE_CENTER_1;
         sf.width = (u16)disp_w; sf.height = (u16)disp_h;
         rsxSetSurface(ctx, &sf);
+        aa_control(0);
         rsxSetScissor(ctx, 0, 0, (u16)disp_w, (u16)disp_h);
         rsxSetColorMask(ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
         rsxSetClearColor(ctx, 0xFF000000u);
@@ -400,7 +493,9 @@ static void bind_texture(const GfxState *s, int id) {
     u32 wrap = !x ? GCM_TEXTURE_CLAMP_TO_EDGE : s->address == GFX_ADDR_WRAP ? GCM_TEXTURE_REPEAT
              : s->address == GFX_ADDR_MIRROR ? GCM_TEXTURE_MIRRORED_REPEAT : GCM_TEXTURE_CLAMP_TO_EDGE;
     u32 filt = x && s->linear ? GCM_TEXTURE_LINEAR : GCM_TEXTURE_NEAREST;
-    if (cur.valid && cur.tex == id && cur.linear == (int)filt && cur.addr == (int)wrap) return;
+    int mipped = x && x->levels > 1 && s->linear;
+    u32 minf = mipped ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : filt, an = mipped ? aniso : GCM_TEXTURE_MAX_ANISO_1;
+    if (cur.valid && cur.tex == id && cur.linear == (int)(minf << 8 | filt) && cur.aniso == (int)an && cur.addr == (int)wrap) return;
     /* nearly every draw of a race changes the texture: only the image is sent then; the unit keeps
      * its control, filter and wrap modes until they change */
     if (!cur.valid || cur.tex != id) {
@@ -419,13 +514,15 @@ static void bind_texture(const GfxState *s, int id) {
         }
         t.width = (u16)(x ? x->w : 1); t.height = (u16)(x ? x->h : 1); t.pitch = x ? x->pitch : 64;
         t.offset = x ? x->off : white_off;
+        t.mipmap = (u8)(x && x->levels > 1 ? x->levels : 1);
+        t.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | (t.mipmap > 1 ? GCM_TEXTURE_FORMAT_SWZ : GCM_TEXTURE_FORMAT_LIN);
         rsxLoadTexture(ctx, (u8)u_tex, &t);
     }
-    if (!cur.valid || !cur.tex_modes) rsxTextureControl(ctx, (u8)u_tex, GCM_TRUE, 0, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
-    if (!cur.valid || !cur.tex_modes || cur.linear != (int)filt) rsxTextureFilter(ctx, (u8)u_tex, 0, filt, filt, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+    if (!cur.valid || !cur.tex_modes || cur.aniso != (int)an) rsxTextureControl(ctx, (u8)u_tex, GCM_TRUE, 0, 12 << 8, (u8)an);
+    if (!cur.valid || !cur.tex_modes || cur.linear != (int)(minf << 8 | filt)) rsxTextureFilter(ctx, (u8)u_tex, 0, (u8)minf, (u8)filt, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
     if (!cur.valid || !cur.tex_modes || cur.addr != (int)wrap)
         rsxTextureWrapMode(ctx, (u8)u_tex, wrap, wrap, wrap, GCM_TEXTURE_UNSIGNED_REMAP_NORMAL, GCM_TEXTURE_ZFUNC_NEVER, 0);
-    cur.tex = id; cur.linear = (int)filt; cur.addr = (int)wrap; cur.tex_modes = 1;
+    cur.tex = id; cur.linear = (int)(minf << 8 | filt); cur.aniso = (int)an; cur.addr = (int)wrap; cur.tex_modes = 1;
 }
 
 static void set_const(rsxProgramConst *c, float *have, float a, float b, float cc, float d) {
@@ -664,6 +761,7 @@ void gfx_present(int vsync) {
      * frame's ring half as read. The PPU goes on with the next frame in the other half, once the
      * RSX has finished the frame before this one. */
     if (small) present_scaled(cur_fb);
+    else if (aa_on) scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, color_off[cur_fb], pitch, 1, 1, disp_w, 0, disp_h);
     else copy_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, color_off[cur_fb], rt_off, 0, disp_h);
     gcmSetFlip(ctx, cur_fb);
     gcmSetWaitFlip(ctx);
@@ -692,15 +790,26 @@ void gfx_present(int vsync) {
 }
 
 /* ---- textures --------------------------------------------------------------------- */
+/* byte offset of a swizzled texture's level (levels follow each other unpadded) */
+static u32 level_offset(const Tex *t, u32 level) {
+    u32 l, o = 0, w = t->w, h = t->h;
+    for (l = 0; l < level; l++) { o += w * h * 4u; w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1; }
+    return o;
+}
+
 int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels) {
     int i;
-    (void)levels;
+    u32 n = (levels & GFX_TEX_AUTOMIP) && !(w & (w - 1)) && !(h & (h - 1)) ? levels & 0xFFu : 1;
+    if (n > 13) n = 13;
     for (i = 1; i < MAX_TEX; i++)
         if (!tex[i].mem) {
-            u32 p = (w * 4u + 63u) & ~63u;
-            void *m = rsxMemalign(128, p * h);
-            if (!m) { rt_log("gfx: out of RSX memory for a %ux%u texture", w, h); return 0; }
-            tex[i].mem = m; tex[i].w = w; tex[i].h = h; tex[i].pitch = p;
+            u32 p = n > 1 ? w * 4u : (w * 4u + 63u) & ~63u, bytes;
+            void *m;
+            tex[i].w = w; tex[i].h = h; tex[i].levels = n;
+            bytes = n > 1 ? level_offset(&tex[i], n) : p * h;
+            m = rsxMemalign(128, bytes);
+            if (!m) { rt_log("gfx: out of RSX memory for a %ux%u texture", w, h); memset(&tex[i], 0, sizeof tex[i]); return 0; }
+            tex[i].mem = m; tex[i].pitch = p;
             rsxAddressToOffset(m, &tex[i].off);
             return i;
         }
@@ -711,12 +820,27 @@ void gfx_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32
     Tex *t;
     uint32_t y;
     uint64_t p0 = plat_ticks_us();
-    if (id <= 0 || id >= MAX_TEX || !tex[id].mem || level) return;   /* level 0 only */
+    if (id <= 0 || id >= MAX_TEX || !tex[id].mem || level >= tex[id].levels) return;
     t = &tex[id];
-    if (w > t->w) w = t->w;
-    if (h > t->h) h = t->h;
     if (pending) wait_label();          /* queued draws may still read the old contents */
-    for (y = 0; y < h; y++) memcpy((uint8_t *)t->mem + y * t->pitch, argb + y * w, w * 4u);
+    if (t->levels > 1) {                /* swizzled: the low bits of x and y interleaved (x in the even
+                                           bits), then the high bits of the longer side; built in cached
+                                           memory, then copied (the PPU maps RSX memory uncached) */
+        u32 lw = t->w, lh = t->h, l, x, sh = 0, *buf, *sx, *sy;
+        for (l = 0; l < level; l++) { lw = lw > 1 ? lw >> 1 : 1; lh = lh > 1 ? lh >> 1 : 1; }
+        if (w != lw || h != lh) return;
+        while ((1u << sh) < lw && (1u << sh) < lh) sh++;
+        buf = (u32 *)malloc((size_t)lw * lh * 4u); sx = (u32 *)malloc(lw * 4u); sy = (u32 *)malloc(lh * 4u);
+        for (x = 0; x < lw; x++) { u32 b, v = (x >> sh) << (2 * sh); for (b = 0; b < sh; b++) v |= ((x >> b) & 1u) << (2 * b); sx[x] = v; }
+        for (y = 0; y < lh; y++) { u32 b, v = (y >> sh) << (2 * sh); for (b = 0; b < sh; b++) v |= ((y >> b) & 1u) << (2 * b + 1); sy[y] = v; }
+        for (y = 0; y < lh; y++) for (x = 0; x < lw; x++) buf[sx[x] | sy[y]] = argb[y * lw + x];
+        memcpy((uint8_t *)t->mem + level_offset(t, level), buf, (size_t)lw * lh * 4u);
+        free(buf); free(sx); free(sy);
+    } else {
+        if (w > t->w) w = t->w;
+        if (h > t->h) h = t->h;
+        for (y = 0; y < h; y++) memcpy((uint8_t *)t->mem + y * t->pitch, argb + y * w, w * 4u);
+    }
     rsxInvalidateTextureCache(ctx, GCM_INVALIDATE_TEXTURE);
     up_us += plat_ticks_us() - p0; ups++;
 }
@@ -732,6 +856,15 @@ void gfx_tex_free(int id) {
 /* ---- frame locks ------------------------------------------------------------------ */
 void gfx_read(uint32_t *argb) {
     uint32_t y;
+    if (aa_on) {                        /* the samples averaged into the plain target, then copied out */
+        scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, rt_off, pitch, 1, 1, tw, 0, th);
+        rsxSetTransferImage(ctx, GCM_TRANSFER_LOCAL_TO_MAIN, img_off, pitch, 0, 0, rt_off, pitch, 0, 0, tw, th, 4);
+        set_surface();
+        scissor(sx0, sy0, sx1, sy1);
+        wait_label();
+        for (y = 0; y < th; y++) memcpy(argb + y * tw, (uint8_t *)img + y * pitch, tw * 4);
+        return;
+    }
     copy_rows(GCM_TRANSFER_LOCAL_TO_MAIN, img_off, t_off, 0, th);
     wait_label();
     for (y = 0; y < th; y++) memcpy(argb + y * tw, (uint8_t *)img + y * t_pitch, tw * 4);
@@ -742,6 +875,14 @@ void gfx_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1) {
     if (y1 > th) y1 = th;
     if (y0 >= y1) return;
     if (pending) wait_label();          /* an earlier copy out of the image may still be queued */
+    if (aa_on) {                        /* every sample of a pixel takes the written colour */
+        for (y = y0; y < y1; y++) memcpy((uint8_t *)img + y * pitch, argb + (y - y0) * tw, tw * 4);
+        scale_rows(GCM_TRANSFER_MAIN_TO_LOCAL, img_off, pitch, 1, 1, aa_off, aa_pitch, aa_sx, aa_sy, tw, y0, y1);
+        set_surface();
+        scissor(sx0, sy0, sx1, sy1);
+        pending = 1;
+        return;
+    }
     for (y = y0; y < y1; y++) memcpy((uint8_t *)img + y * t_pitch, argb + (y - y0) * tw, tw * 4);
     copy_rows(GCM_TRANSFER_MAIN_TO_LOCAL, t_off, img_off, y0, y1 - y0);
     pending = 1;

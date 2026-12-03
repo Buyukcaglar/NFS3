@@ -19,6 +19,12 @@
  * A build can carry those files instead (tools/vita/build_vita.py embeds the .gxp files of _work/vita/shaders),
  * so players do not need the compiler.
  *
+ * Textures the driver made mipmaps for (GFX_TEX_AUTOMIP) keep their levels after each other, each
+ * with its rows on 8-texel strides, and are filtered trilinearly when the game filters linearly
+ * (GXM has no anisotropic filtering). Anti-aliasing (USER/port.txt antialias = 4): every render
+ * target is 4x multisampled and its colour surfaces downscale on store, so the memory the CPU sees
+ * (frame locks, the present quad's texture) keeps one texel a pixel; the depth buffers hold the samples.
+ *
  * After each present the CPU waits for the GPU (sceGxmFinish), so per-frame memory (vertices,
  * replaced textures) is free again for the next frame. Textures being replaced while a frame still
  * uses them get new memory; the old block is freed after the wait. */
@@ -152,7 +158,14 @@ static void tp_free(uint32_t off) {
     }
 }
 
-typedef struct { uint32_t off, w, h, stride, used; SceGxmTexture t; int live; uint32_t amin; } Tex;   /* amin: lowest alpha in it */
+typedef struct { uint32_t off, w, h, stride, used; SceGxmTexture t; int live; uint32_t amin, levels; } Tex;   /* amin: lowest alpha in it */
+static SceGxmMultisampleMode msaa = SCE_GXM_MULTISAMPLE_NONE;
+/* bytes of a texture's levels up to (not including) level n, rows on 8-texel strides */
+static uint32_t tex_level_off(uint32_t w, uint32_t h, uint32_t n) {
+    uint32_t l, o = 0;
+    for (l = 0; l < n; l++) { o += ((w + 7u) & ~7u) * h * 4u; w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1; }
+    return o;
+}
 static Tex tex[MAX_TEX];
 static uint32_t white_off;
 static SceGxmTexture white_tex;
@@ -336,7 +349,7 @@ static SceGxmFragmentProgram *fprog(int atest, int blend, int mask) {
         bi.colorDst = bi.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
     }
     if (sceGxmShaderPatcherCreateFragmentProgram(patcher, f_id[atest], SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-                                                 SCE_GXM_MULTISAMPLE_NONE, &bi, vp_gxp, pp) < 0) {
+                                                 msaa, &bi, vp_gxp, pp) < 0) {
         rt_log("gfx: fragment program %d/%d/%d not made", atest, blend, mask);
         *pp = NULL;
     }
@@ -469,28 +482,33 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     cp.fragmentUsseRingBufferOffset = off_c;
     if ((r = sceGxmCreateContext(&cp, &ctx)) < 0) { rt_log("gfx: no GXM context (%08x)", (unsigned)r); return; }
 
+    if (rt_cfg_int("antialias", 0) >= 2) msaa = SCE_GXM_MULTISAMPLE_4X;
+    rt_log("gfx: anti-aliasing %dx", msaa == SCE_GXM_MULTISAMPLE_4X ? 4 : 1);
     memset(&rp, 0, sizeof rp);
     rp.width = W; rp.height = H; rp.scenesPerFrame = 4;
-    rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rp.multisampleMode = msaa;
     rp.driverMemBlock = -1;
     if ((r = sceGxmCreateRenderTarget(&rp, &rtgt)) < 0) { rt_log("gfx: no render target (%08x)", (unsigned)r); return; }
 
     for (i = 0; i < NDISP; i++) {
         disp_mem[i] = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, W * H * 4, SCE_GXM_MEMORY_ATTRIB_RW);
         memset(disp_mem[i], 0, W * H * 4);
-        sceGxmColorSurfaceInit(&disp_surf[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+        sceGxmColorSurfaceInit(&disp_surf[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                               msaa ? SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE : SCE_GXM_COLOR_SURFACE_SCALE_NONE,
                                SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, W, H, W, disp_mem[i]);
         sceGxmSyncObjectCreate(&disp_sync[i]);
     }
     rt_mem = (uint32_t *)gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, W * H * 4, SCE_GXM_MEMORY_ATTRIB_RW);
     memset(rt_mem, 0, W * H * 4);
-    sceGxmColorSurfaceInit(&rt_surf, SCE_GXM_COLOR_FORMAT_A8R8G8B8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+    sceGxmColorSurfaceInit(&rt_surf, SCE_GXM_COLOR_FORMAT_A8R8G8B8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                           msaa ? SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE : SCE_GXM_COLOR_SURFACE_SCALE_NONE,
                            SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, W, H, W, rt_mem);
     sceGxmTextureInitLinear(&rt_tex, rt_mem, SCE_GXM_TEXTURE_FORMAT_A8R8G8B8, W, H, 0);
     sceGxmTextureSetMinFilter(&rt_tex, SCE_GXM_TEXTURE_FILTER_POINT);
     sceGxmTextureSetMagFilter(&rt_tex, SCE_GXM_TEXTURE_FILTER_POINT);
-    dmem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, W * H * 4, SCE_GXM_MEMORY_ATTRIB_RW);
-    sceGxmDepthStencilSurfaceInit(&ds_first, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, W, dmem, NULL);
+    /* 4x: two samples across and two down per pixel */
+    dmem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, W * H * 4 * (msaa ? 4 : 1), SCE_GXM_MEMORY_ATTRIB_RW);
+    sceGxmDepthStencilSurfaceInit(&ds_first, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, W * (msaa ? 2 : 1), dmem, NULL);
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&ds_first, 1.0f);
     ds_cont = ds_none = ds_first;
     /* the frame's first scene starts from a cleared depth buffer; later ones (after a frame lock)
@@ -597,6 +615,8 @@ static void put(int atest, int blend, int mask, int id, const GfxState *s, int d
             SceGxmTextureAddrMode am = addr == 1 ? SCE_GXM_TEXTURE_ADDR_REPEAT : addr == 2 ? SCE_GXM_TEXTURE_ADDR_MIRROR : SCE_GXM_TEXTURE_ADDR_CLAMP;
             sceGxmTextureSetMinFilter(&t, linear ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
             sceGxmTextureSetMagFilter(&t, linear ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
+            if (id > 0 && tex[id].levels > 1)   /* trilinear when linear; point keeps level 0's look up close */
+                sceGxmTextureSetMipFilter(&t, linear ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
             sceGxmTextureSetUAddrMode(&t, am);
             sceGxmTextureSetVAddrMode(&t, am);
             sceGxmSetFragmentTexture(ctx, 0, &t);
@@ -791,18 +811,19 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
             if (sm_rtgt) { sceGxmDestroyRenderTarget(sm_rtgt); sm_rtgt = NULL; }
             memset(&rp, 0, sizeof rp);
             rp.width = w; rp.height = h; rp.scenesPerFrame = 4;
-            rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+            rp.multisampleMode = msaa;
             rp.driverMemBlock = -1;
             if ((r = sceGxmCreateRenderTarget(&rp, &sm_rtgt)) < 0) { rt_log("gfx: no %ux%u render target (%08x)", w, h, (unsigned)r); sm_rtgt = NULL; }
             if (!sm_mem) sm_mem = (uint32_t *)gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, W * H * 4, SCE_GXM_MEMORY_ATTRIB_RW);
             if (!sm_rtgt || !sm_mem) { small = 0; return; }
             sm_w = w; sm_h = h;
             memset(sm_mem, 0, w * h * 4);
-            sceGxmColorSurfaceInit(&sm_surf, SCE_GXM_COLOR_FORMAT_A8R8G8B8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+            sceGxmColorSurfaceInit(&sm_surf, SCE_GXM_COLOR_FORMAT_A8R8G8B8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                   msaa ? SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE : SCE_GXM_COLOR_SURFACE_SCALE_NONE,
                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, w, h, w, sm_mem);
             sceGxmTextureInitLinear(&sm_tex, sm_mem, SCE_GXM_TEXTURE_FORMAT_A8R8G8B8, w, h, 0);
             /* the depth buffer is the display one's memory (big enough), at this surface's stride */
-            sceGxmDepthStencilSurfaceInit(&sm_first, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, (w + 31u) & ~31u, dmem, NULL);
+            sceGxmDepthStencilSurfaceInit(&sm_first, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, ((w + 31u) & ~31u) * (msaa ? 2u : 1u), dmem, NULL);
             sceGxmDepthStencilSurfaceSetBackgroundDepth(&sm_first, 1.0f);
             sm_cont = sm_first;
             sceGxmDepthStencilSurfaceSetForceStoreMode(&sm_first, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
@@ -1008,15 +1029,17 @@ void gfx_present(int vsync) {
 /* ---- textures ------------------------------------------------------------------------ */
 int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels) {
     int i;
-    (void)levels;
+    uint32_t n = (levels & GFX_TEX_AUTOMIP) && !(w & (w - 1)) && !(h & (h - 1)) ? levels & 0xFFu : 1;
     if (!ctx || !w || !h || w > 4096 || h > 4096) return 0;
+    if (n > 13) n = 13;
     for (i = 1; i < MAX_TEX; i++)
         if (!tex[i].live) {
-            uint32_t stride = (w + 7u) & ~7u, off = tp_alloc(stride * h * 4u);
+            uint32_t stride = (w + 7u) & ~7u, off = tp_alloc(tex_level_off(w, h, n));
             if (off == 0xFFFFFFFFu) { rt_log("gfx: out of texture memory for a %ux%u texture", w, h); return 0; }
             tex[i].off = off; tex[i].w = w; tex[i].h = h; tex[i].stride = stride; tex[i].used = 0; tex[i].live = 1;
             tex[i].amin = 0;             /* not yet uploaded: unknown */
-            sceGxmTextureInitLinear(&tex[i].t, tpool + off, SCE_GXM_TEXTURE_FORMAT_A8R8G8B8, w, h, 0);
+            tex[i].levels = n;
+            sceGxmTextureInitLinear(&tex[i].t, tpool + off, SCE_GXM_TEXTURE_FORMAT_A8R8G8B8, w, h, n - 1);
             return i;
         }
     return 0;
@@ -1026,18 +1049,27 @@ void gfx_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32
     Tex *t;
     uint32_t y;
     uint64_t p0 = plat_ticks_us();
-    if (id <= 0 || id >= MAX_TEX || !tex[id].live || level) return;   /* level 0 only */
+    if (id <= 0 || id >= MAX_TEX || !tex[id].live || level >= tex[id].levels) return;
     t = &tex[id];
+    if (level) {                         /* a smaller level the driver made, right after level 0 */
+        uint32_t lw = t->w, lh = t->h, l;
+        for (l = 0; l < level; l++) { lw = lw > 1 ? lw >> 1 : 1; lh = lh > 1 ? lh >> 1 : 1; }
+        if (w != lw || h != lh) return;
+        for (y = 0; y < h; y++)
+            memcpy(tpool + t->off + tex_level_off(t->w, t->h, level) + y * ((w + 7u) & ~7u) * 4u, argb + y * w, w * 4u);
+        up_us += plat_ticks_us() - p0;
+        return;
+    }
     if (w > t->w) w = t->w;
     if (h > t->h) h = t->h;
     if (t->used > done) {                /* a draw not yet finished may read it: new memory */
-        uint32_t off = tp_alloc(t->stride * t->h * 4u);
+        uint32_t bytes = tex_level_off(t->w, t->h, t->levels), off = tp_alloc(bytes);
         if (off == 0xFFFFFFFFu) { gpu_idle(); begin_rt(); }
         else {
             defer_free(t->off);
-            if (w < t->w || h < t->h) memcpy(tpool + off, tpool + t->off, t->stride * t->h * 4u);
+            if (w < t->w || h < t->h || t->levels > 1) memcpy(tpool + off, tpool + t->off, bytes);
             t->off = off;
-            sceGxmTextureInitLinear(&t->t, tpool + off, SCE_GXM_TEXTURE_FORMAT_A8R8G8B8, t->w, t->h, 0);
+            sceGxmTextureInitLinear(&t->t, tpool + off, SCE_GXM_TEXTURE_FORMAT_A8R8G8B8, t->w, t->h, t->levels - 1);
             if (cur.tex == id) cur.valid = 0;
         }
         t->used = 0;
