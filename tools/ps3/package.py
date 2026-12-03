@@ -120,6 +120,9 @@ def make_eboot(elf, out):
     sprx_link(stripped)
     if os.path.exists(out):
         os.remove(out)
+    if not os.path.exists(SCETOOL):
+        make_eboot_wsl(stripped, out)
+        return
     cmd = [SCETOOL, '--category=SELF', '--compress-data=TRUE', '--skip-sections=FALSE', '--key-revision=0A',
            '--program-auth-id=1010000001000003', '--program-vendor-id=01000002', '--program-type=NPDRM',
            '--self-app-version=0001000000000000', '--self-fw-version=0003005500000000', '--self-add-shdrs=TRUE',
@@ -134,6 +137,21 @@ def make_eboot(elf, out):
         print(r.stdout, r.stderr)
         raise SystemExit('scetool failed')
     print('EBOOT.BIN %d bytes' % os.path.getsize(out))
+
+
+def make_eboot_wsl(stripped, out):
+    """Without scetool: make_self_npdrm of the ps3toolchain in WSL (NFS3_WSL_SELF, default
+    /usr/local/ps3dev/bin/make_self_npdrm), the same NPDRM EBOOT for the same content id."""
+    def wslpath(p):
+        p = os.path.abspath(p)
+        return '/mnt/' + p[0].lower() + p[2:].replace(chr(92), '/')
+    exe = os.environ.get('NFS3_WSL_SELF', '/usr/local/ps3dev/bin/make_self_npdrm')
+    r = subprocess.run(['wsl', '-e', exe, wslpath(stripped), wslpath(out), CONTENT_ID], capture_output=True, text=True)
+    ok = os.path.exists(out) and open(out, 'rb').read(4) == b'SCE\0'
+    if r.returncode or not ok:
+        print(r.stdout, r.stderr)
+        raise SystemExit('make_self_npdrm (WSL) failed; set NFS3_SCETOOL to a scetool.exe with its keys instead')
+    print('EBOOT.BIN %d bytes (make_self_npdrm in WSL)' % os.path.getsize(out))
 
 
 # ------------------------------------------------------------------ PKG (port of ps3py/pkg.py, streaming)
