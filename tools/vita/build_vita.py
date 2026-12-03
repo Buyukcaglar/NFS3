@@ -38,7 +38,7 @@ SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runt
         'src/platform/vita/plat_vita.c', 'src/platform/vita/gfx_vita.c', 'src/platform/vita/audio_vita.c',
         'src/platform/vita/input_vita.c', 'src/platform/vita/main_vita.c']
 LIBS = ['-lSceDisplay_stub', '-lSceGxm_stub', '-lSceSysmodule_stub', '-lSceCtrl_stub', '-lSceTouch_stub', '-lSceAppMgr_stub',
-        '-lSceAudio_stub', '-lSceCommonDialog_stub', '-lScePower_stub', '-lSceShaccCg_stub_weak', '-lSceKernelModulemgr_stub', '-lSceNet_stub', '-lSceNetCtl_stub', '-lm']
+        '-lSceAudio_stub', '-lSceCommonDialog_stub', '-lScePower_stub', '-lSceShaccCg_stub_weak', '-lSceKernelModulemgr_stub', '-lSceNet_stub', '-lSceNetCtl_stub', '-lScePspnetAdhoc_stub', '-lm']
 
 
 def tool(name):

@@ -107,6 +107,7 @@ static GSock *gs(uint32_t s) {
 static int g_link = -1;
 static int g_online;                     /* our node is our id in an nfs3.xyz room */
 static int g_no_lan;                     /* NFS3_NO_LAN (test aid): online peers through the relay only */
+static int g_adhoc;                      /* Vita: the link runs over wireless ad-hoc (PDP), node = MAC */
 static uint8_t g_node[6];
 static uint16_t g_next_sock = 0x4000;
 static uint32_t g_ipx_tx, g_ipx_rx;
@@ -140,6 +141,19 @@ static int ipx_link_open(Cpu *c) {
     int p;
     uint32_t ip;
     if (g_link >= 0) return 1;
+#if defined(__vita__)
+    {   /* USER/port.txt adhoc = auto | on | off: auto uses ad-hoc when no access point is connected */
+        const char *m = rt_cfg_str("adhoc", "auto");
+        int want = !strcmp(m, "on") || !strcmp(m, "1") ? 1 : !strcmp(m, "off") || !strcmp(m, "0") ? 0 : pn_local_ip() == 0;
+        if (want && pn_adhoc_open(g_node)) {
+            g_adhoc = 1;
+            g_link = 0x7FFF;             /* no socket: marks the link open */
+            rt_log("ipx: ad-hoc link, node %02x%02x%02x%02x%02x%02x", g_node[0], g_node[1], g_node[2], g_node[3], g_node[4], g_node[5]);
+            return 1;
+        }
+        if (want) rt_log("ipx: ad-hoc not available, using the LAN");
+    }
+#endif
     for (p = 0; p < IPX_PORTS; p++) {
         int s = pn_socket(0);
         if (s < 0) return 0;
@@ -176,7 +190,9 @@ static void ipx_link_send(const uint8_t *dnode, uint16_t dsock, uint16_t ssock, 
     memcpy(b + 14, g_node, 6); b[20] = (uint8_t)(ssock >> 8); b[21] = (uint8_t)ssock;
     memcpy(b + IPX_HDR, data, (size_t)n);
     rh[0] = b[12]; rh[1] = b[13]; rh[2] = b[20]; rh[3] = b[21];
-    if (is_bcast(dnode)) {
+    if (g_adhoc) {                       /* the node is the MAC: one datagram, same framing */
+        pn_adhoc_send(dnode, b, IPX_HDR + n);
+    } else if (is_bcast(dnode)) {
         int p;
         if (!g_no_lan)
             for (p = 0; p < IPX_PORTS; p++) pn_sendto(g_link, b, IPX_HDR + n, 0xFFFFFFFFu, (uint16_t)(IPX_PORT0 + p));
@@ -222,6 +238,16 @@ static void ipx_pump(void) {
     uint32_t ip;
     uint16_t port;
     if (g_link < 0) return;
+    if (g_adhoc) {
+        uint8_t mac[6];
+        for (k = 0; k < 256 && (n = pn_adhoc_recv(mac, b, sizeof b)) > 0; k++) {
+            if (n < IPX_HDR || memcmp(b, "N3IX", 4) || b[4] != 1 || n - IPX_HDR > IPX_MAX) continue;
+            if (!memcmp(b + 14, g_node, 6)) continue;
+            if (!is_bcast(b + 6) && memcmp(b + 6, g_node, 6)) continue;
+            ipx_deliver(b + 14, (uint16_t)(b[20] << 8 | b[21]), (uint16_t)(b[12] << 8 | b[13]), b + IPX_HDR, n - IPX_HDR);
+        }
+        return;
+    }
     if (g_online) online_pump();
     for (k = 0; k < 256 && (n = pn_recvfrom(g_link, b, sizeof b, &ip, &port)) > 0; k++) {
         if (g_no_lan) continue;

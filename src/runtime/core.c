@@ -439,7 +439,14 @@ static const char g_cfg_default[] =
 #endif
     "\n"
     "# Controller vibration: off, low or high.\n"
-    "rumble = high\n";
+    "rumble = high\n"
+#if defined(__vita__)
+    "\n"
+    "# Network play without an access point: adhoc = auto (wireless ad-hoc with nearby PS Vitas\n"
+    "# when not connected to Wi-Fi), on (always ad-hoc) or off (Wi-Fi only).\n"
+    "adhoc = auto\n"
+#endif
+    ;
 
 static struct { char key[32], val[64]; } g_cfg[32];
 static int g_ncfg = -1;

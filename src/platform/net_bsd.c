@@ -36,6 +36,8 @@ typedef int socklen_t_;
 #include <unistd.h>
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
+#include <psp2/pspnet_adhoc.h>
+#include <psp2/pspnet_adhocctl.h>
 #include <psp2/sysmodule.h>
 #define CLOSE close
 #endif
@@ -265,3 +267,74 @@ int pn_resolve(const char *name, uint32_t *ip) {
     *ip = ntohl(a.s_addr);
     return 1;
 }
+
+/* ---- ad-hoc (Vita) ------------------------------------------------------------------------ */
+#if defined(__vita__)
+#define ADHOC_PORT 21800                /* the PDP port: the LAN link's first UDP port, for symmetry */
+static int g_pdp = -1;
+static uint8_t g_mac[6];
+
+int pn_adhoc_open(uint8_t mac[6]) {
+    static int tried;
+    SceNetAdhocctlAdhocId id;
+    SceNetEtherAddr a;
+    int r;
+    if (g_pdp >= 0) { memcpy(mac, g_mac, 6); return 1; }
+    if (tried || !pn_init()) return 0;
+    tried = 1;
+    if ((r = sceSysmoduleLoadModule(SCE_SYSMODULE_PSPNET_ADHOC)) < 0) { rt_log("adhoc: module not loaded (%08x)", (unsigned)r); return 0; }
+    if ((r = sceNetAdhocInit()) < 0) { rt_log("adhoc: sceNetAdhocInit failed (%08x)", (unsigned)r); return 0; }
+    memset(&id, 0, sizeof id);
+    id.type = SCE_NET_ADHOCCTL_ADHOCTYPE_RESERVED;
+    memcpy(id.data, "NFS300001", SCE_NET_ADHOCCTL_ADHOCID_LEN);   /* the title id: only this game's group */
+    if ((r = sceNetAdhocctlInit(&id)) < 0 && r != (int)SCE_ERROR_NET_ADHOCCTL_ALREADY_INITIALIZED) {
+        rt_log("adhoc: sceNetAdhocctlInit failed (%08x)", (unsigned)r);
+        sceNetAdhocTerm();
+        return 0;
+    }
+    memset(&a, 0, sizeof a);
+    if ((r = sceNetAdhocctlGetEtherAddr(&a)) < 0) { rt_log("adhoc: no MAC address (%08x)", (unsigned)r); return 0; }
+    if ((g_pdp = sceNetAdhocPdpCreate(&a, ADHOC_PORT, 16384, 0)) < 0) {
+        rt_log("adhoc: PDP socket not created (%08x)", (unsigned)g_pdp);
+        g_pdp = -1;
+        return 0;
+    }
+    memcpy(g_mac, a.data, 6);
+    memcpy(mac, g_mac, 6);
+    {
+        int st = -1;
+        sceNetCtlAdhocGetState(&st);
+        rt_log("adhoc: up, MAC %02x:%02x:%02x:%02x:%02x:%02x, state %d", g_mac[0], g_mac[1], g_mac[2], g_mac[3], g_mac[4], g_mac[5], st);
+    }
+    return 1;
+}
+
+int pn_adhoc_send(const uint8_t mac[6], const void *p, int n) {
+    SceNetEtherAddr a;
+    int r;
+    if (g_pdp < 0) return PN_ERR;
+    memcpy(a.data, mac, 6);
+    r = sceNetAdhocPdpSend(g_pdp, &a, ADHOC_PORT, p, n, 0, SCE_NET_ADHOC_F_NONBLOCK);
+    if (r >= 0) return n;
+    {
+        static int logged;
+        if (logged++ < 4) rt_log("adhoc: send failed (%08x)", (unsigned)r);
+    }
+    return PN_AGAIN;
+}
+
+int pn_adhoc_recv(uint8_t mac[6], void *p, int n) {
+    SceNetEtherAddr a;
+    SceUShort16 port = 0;
+    int len = n, r;
+    if (g_pdp < 0) return PN_ERR;
+    r = sceNetAdhocPdpRecv(g_pdp, &a, &port, p, &len, 0, SCE_NET_ADHOC_F_NONBLOCK);
+    if (r < 0) return PN_AGAIN;        /* nothing waiting (or a packet too big: dropped) */
+    memcpy(mac, a.data, 6);
+    return len;
+}
+#else
+int pn_adhoc_open(uint8_t mac[6]) { (void)mac; return 0; }
+int pn_adhoc_send(const uint8_t mac[6], const void *p, int n) { (void)mac; (void)p; (void)n; return PN_ERR; }
+int pn_adhoc_recv(uint8_t mac[6], void *p, int n) { (void)mac; (void)p; (void)n; return PN_ERR; }
+#endif

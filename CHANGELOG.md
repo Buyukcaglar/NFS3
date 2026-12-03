@@ -10,6 +10,8 @@
   default there, since it costs frame rate).
 - **Split screen on PS3:** the game's Two Players mode with a second DUALSHOCK 3 for player 2 (also
   two controllers on Windows).
+- **Ad-hoc on PS Vita:** the IPX network mode runs over wireless ad-hoc when no access point is
+  connected (option `adhoc`), for races between nearby PS Vitas with no router.
 - **On-screen keyboard:** closes by itself when the game's name field closes first.
 - **Rumble:** strength option (`rumble = off`, `low` or `high`), and new effects from the race itself:
   impacts and hard landings, tyre slip, and jolts off the road.

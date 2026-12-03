@@ -31,4 +31,11 @@ int pn_error(void);                     /* PN_E* of the last failure */
 uint32_t pn_local_ip(void);             /* this machine's address on the local network, 0 if none */
 int pn_resolve(const char *name, uint32_t *ip);          /* 1 on success */
 
+/* Wireless ad-hoc (the Vita's PSP-compatible stack; nothing on the other hosts): datagrams between
+ * nearby consoles, addressed by MAC, with no access point. pn_adhoc_open joins the game's ad-hoc
+ * group and gives our MAC: 1 when up. Sends to ff:ff:ff:ff:ff:ff reach every member. */
+int pn_adhoc_open(uint8_t mac[6]);
+int pn_adhoc_send(const uint8_t mac[6], const void *p, int n);   /* bytes, PN_AGAIN or PN_ERR */
+int pn_adhoc_recv(uint8_t mac[6], void *p, int n);             /* bytes, PN_AGAIN when none, PN_ERR */
+
 #endif

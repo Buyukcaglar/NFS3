@@ -74,6 +74,7 @@ back.
 | `mipmaps` | `1` smooth far textures, `0` as the original | 1 |
 | `anisotropy` | `1` to `16` (not on PS Vita) | Windows 16, PS3 4 |
 | `rumble` | `off`, `low`, `high` | high |
+| `adhoc` (PS Vita) | `auto`, `on`, `off`: network play over wireless ad-hoc | auto |
 
 With `rumble = high` the pad also rumbles from the race itself, on top of the game's own force
 feedback: impacts and hard landings (large motor), tyre slip in skids and slides (small motor), and
@@ -94,6 +95,10 @@ jolts off the road. `low` halves the strength and keeps only the impacts.
   - Every PC, PS3 and PS Vita running this port on one network sees the others' games, with nothing to
     set up.
   - Packets travel as UDP on ports 21800-21815.
+- **Ad-hoc on PS Vita (after v1.0):** with no Wi-Fi access point connected (or `adhoc = on` in
+  `USER/port.txt`), the IPX mode runs over the Vita's wireless ad-hoc instead, so nearby PS Vitas
+  race each other with no router. Ad-hoc Vitas see only each other, not the LAN or the lobby. Not yet
+  tried on hardware.
 - **Online:**
   - Opening the IPX screen also joins this port's room in the [nfs3.xyz](https://nfs3.xyz) lobby,
     "NFS3 PS3/Vita/PC port". Players there race through the lobby's relay.
