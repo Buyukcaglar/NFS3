@@ -1,0 +1,61 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Need for Speed III: Hot Pursuit (NFS3 native port)",
+  "repo": "Buyukcaglar/NFS3",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 applied (veg.by): the game folder that holds nfs3.exe, fedata and gamedata.",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "nfs3.exe"
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "nfs3.exe"
+    ],
+    "args": [
+      "{input:game}"
+    ]
+  },
+  "saves": [
+    "{install}/USER/fedata",
+    "{install}/USER/online.txt"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{install}/USER"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/USER"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Saves and log",
+      "help": "Open the folder your saves, settings and the log (nfs3.log) are in.",
+      "open": "saves"
+    }
+  ],
+  "exit_codes": {
+    "1": "It couldn't start: the game folder doesn't hold nfs3.exe, fedata and gamedata. Pick the folder with the Modern Patch v1.6.1 applied on the game's page.",
+    "3": "The game stopped with an error. The log (nfs3.log in Saves and log) says why."
+  },
+  "system": {
+    "windows": {
+      "version": "10"
+    }
+  }
+}

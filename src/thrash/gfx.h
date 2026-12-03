@@ -1,0 +1,77 @@
+/* Graphics backend interface used by the native thrash driver (thrash.c).
+ * One implementation per platform: OpenGL (PC reference build), RSX (PS3), GXM (Vita).
+ *
+ * Coordinates are the game's pre-transformed screen-space vertices: x, y in pixels of the
+ * display mode, z in 0..1, rhw = 1/w. Pixel centres follow the modern convention (x + 0.5),
+ * which equals Direct3D 7 with the half-pixel offset the DX7 driver applies.
+ * Colours are 0xAARRGGBB host-order words. */
+#ifndef GFX_H
+#define GFX_H
+
+#include <stdint.h>
+
+typedef struct GfxVertex {
+    float x, y, z, rhw;
+    uint32_t color;                     /* diffuse */
+    uint32_t spec;                      /* rgb: specular, a: fog factor (255 = no fog) */
+    float u, v;
+} GfxVertex;
+
+enum { GFX_TRIS, GFX_LINES, GFX_POINTS };
+enum { GFX_CMP_NEVER, GFX_CMP_LESS, GFX_CMP_EQUAL, GFX_CMP_LEQUAL, GFX_CMP_GREATER, GFX_CMP_NOTEQUAL,
+       GFX_CMP_GEQUAL, GFX_CMP_ALWAYS };
+enum { GFX_ADDR_CLAMP, GFX_ADDR_WRAP, GFX_ADDR_MIRROR };
+enum { GFX_TEX_MODULATE, GFX_TEX_DECAL, GFX_TEX_ADD, GFX_TEX_MODULATE2X, GFX_TEX_MODULATE4X };
+/* blend factors (src, dst) when blending is on; the DX7 driver's four */
+enum { GFX_BLEND_ALPHA,                 /* src alpha, inverse src alpha */
+       GFX_BLEND_ADD,                   /* src alpha, one: light shafts, glows */
+       GFX_BLEND_DARKEN,                /* zero, inverse src alpha */
+       GFX_BLEND_MULTIPLY };            /* dest colour, zero */
+
+typedef struct GfxState {
+    int tex;                            /* 0: untextured */
+    uint8_t blend;                      /* blending on */
+    uint8_t blend_fn;                   /* GFX_BLEND_* */
+    uint8_t alpha_test, alpha_func, alpha_ref;
+    uint8_t depth_test, depth_write, depth_func;
+    uint8_t linear, mip, address;
+    uint8_t fog, specular, texop;
+    uint32_t fog_color;
+} GfxState;
+
+/* display: the size the game renders at (the native output) */
+void gfx_open(uint32_t *width, uint32_t *height);
+void gfx_close(void);
+/* PS3: called from another thread before exit. The next present finishes all GPU work and parks
+ * the drawing thread, so the system gets the GPU back idle; returns 1 when that happened within ms. */
+int gfx_stop(uint32_t ms);
+
+/* The surface drawn to. w = 0: the display (the default). Otherwise a w x h surface of its own
+ * (a mode smaller than the display): viewport, clear, draw, read and write then use its
+ * coordinates, and each present shows it scaled by sc at (ox, oy) on the display, filtered, with
+ * black around it. */
+void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy);
+
+void gfx_viewport(int x0, int y0, int x1, int y1);
+void gfx_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
+void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n);
+void gfx_present(int vsync);
+/* Optional: room for up to n vertices in the renderer's own vertex memory, so the caller builds a
+ * batch where the GPU reads it and gfx_draw (given that pointer) skips its copy. NULL where the
+ * platform has none. Until that draw, no other gfx call may come. gfx_vertex_touch announces each
+ * stretch of the room before it is written (the PS3 zeroes whole cache lines first, so stores do
+ * not fetch them from memory). */
+GfxVertex *gfx_vertex_space(uint32_t n);
+void gfx_vertex_touch(GfxVertex *v, uint32_t n);
+
+/* textures: RGBA words; levels are uploaded one by one, level 0 first */
+int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels);
+void gfx_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_t *argb);
+void gfx_tex_free(int id);
+
+/* the colour buffer, width * height words, top row first (frame locks, screenshots) */
+void gfx_read(uint32_t *argb);
+void gfx_write(const uint32_t *argb);
+void gfx_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1);   /* rows y0..y1-1; argb is row y0 */
+
+#endif

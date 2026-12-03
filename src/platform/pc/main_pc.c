@@ -1,0 +1,88 @@
+/* PC reference build entry point.
+ * Usage: nfs3 [--trace-api] [--prof] [--user DIR] <game directory>
+ *   --user DIR   keep the game's saves, settings and log in DIR (default: USER beside this program)
+ * The game directory holds the game with the Modern Patch v1.6.1 (nfs3.exe, fedata, gamedata).
+ * Exit codes: 1 no usable game directory, 3 a fatal error in the game (see the log). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SDL_MAIN_HANDLED
+#include <SDL2/SDL.h>
+
+#include "plat.h"
+#include "rt.h"
+
+extern const X86Module nfs3_module;
+void thrash_register(void);
+void eacsnd_register(void);
+
+/* NFS3_STALL_DUMP=s (debug aid): from a host thread, log the recent guest functions every s seconds,
+ * which shows where the game sits when its own threads are stuck in a loop */
+static int stall_dump(void *arg) {
+    int s = atoi((const char *)arg);
+    for (;;) { SDL_Delay((uint32_t)s * 1000u); rt_log("stall dump:"); rt_dump(NULL); rt_sched_dump(); }
+    return 0;
+}
+
+/* the game folder: nfs3.exe (the Modern Patch's, read as data), fedata and gamedata */
+static int game_dir_ok(const char *root) {
+    static const char *const need[] = {"nfs3.exe", "fedata", "gamedata"};
+    char p[1200];
+    size_t i;
+    for (i = 0; i < sizeof need / sizeof need[0]; i++) {
+        snprintf(p, sizeof p, "%s/%s", root, need[i]);
+        if (plat_is_dir(p) < 0) return 0;
+    }
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    const char *root = NULL;
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--trace-api")) g_log_api = 1;
+        else if (!strcmp(argv[i], "--prof")) rt_prof_start();
+        else if (!strcmp(argv[i], "--user") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]);
+        else root = argv[i];
+    }
+    if (getenv("NFS3_TIME")) rt_prof_timers(getenv("NFS3_TIME"));
+    {                                                  /* natives decline (native.c) */
+        extern int native_off; extern uint32_t native_off_list[16];
+        const char *e = getenv("NFS3_NATIVE_OFF");
+        if (getenv("NFS3_FIXCLOCK")) rt_fixclock = 1;   /* frame-locked game clock (core.c) */
+        { extern int thrash_worker_on; if (getenv("NFS3_WORKER")) thrash_worker_on = atoi(getenv("NFS3_WORKER")) != 0; }   /* driver worker (thrash.c) */
+        int i = 0;
+        if (e && !strcmp(e, "1")) native_off = 1;
+        else while (e && *e && i < 16) { char *end; native_off_list[i++] = (uint32_t)strtoul(e, &end, 16); e = *end ? end + 1 : end; }
+    }
+    if (getenv("NFS3_DET")) rt_det_start();        /* deterministic mode (core.c) */   /* exact timers (hex addresses) */
+    if (!root || !game_dir_ok(root)) {
+        const char *msg = !root
+            ? "Start this program with your game folder as its argument:\n\n  nfs3.exe \"C:\\Games\\Need for Speed III\"\n\n"
+              "The folder holds Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 "
+              "(nfs3.exe, fedata, gamedata). See README.txt."
+            : "This folder does not hold Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 "
+              "(nfs3.exe, fedata and gamedata were not all found). See README.txt.";
+        fprintf(stderr, "%s\n", msg);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed III: Hot Pursuit", msg, NULL);
+        return 1;
+    }
+    if (!g_user_root[0]) {                             /* USER beside the program, with the log in it */
+        char *base = SDL_GetBasePath();
+        char log[1100];
+        snprintf(g_user_root, sizeof g_user_root, "%sUSER", base ? base : "./");
+        SDL_free(base);
+        plat_mkdir(g_user_root);
+        snprintf(log, sizeof log, "%s/nfs3.log", g_user_root);
+        rt_log_open(log);
+    }
+    /* the window takes the exe's icon (resource 1, CMakeLists.txt) when the build has one */
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+    if (getenv("NFS3_STALL_DUMP")) SDL_CreateThread(stall_dump, "stall", (void *)getenv("NFS3_STALL_DUMP"));
+    thrash_register();
+    eacsnd_register();
+    rt_start(&nfs3_module, root);
+    return 0;
+}

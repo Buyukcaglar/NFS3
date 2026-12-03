@@ -1,0 +1,642 @@
+/* Runtime core: guest arena, PE loader, call dispatch, traps. Host-neutral C. */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "plat.h"
+#include "x86_trace.h"                 /* before x86.h (rt.h), which has an empty fallback X86_ENTER */
+#include "rt.h"
+
+uint8_t *x86_mem;
+X86Fn *x86_imports;
+uint32_t g_arena_size = GUEST_ARENA_DEFAULT;
+const X86Module *g_module;
+char g_host_root[1024];
+char g_user_root[1024];
+char g_guest_cwd[260] = GUEST_ROOT;
+int g_log_api;
+
+static uint16_t *g_fn_map;              /* code address -> function index + 1 */
+static uint32_t g_last_error;
+
+/* host functions reachable from guest code (driver exports, callbacks) */
+#define HOST_FN_BASE 0x00100000u
+#define HOST_FN_MAX 1024
+static X86Fn g_host_fns[HOST_FN_MAX];
+static const char *g_host_fn_names[HOST_FN_MAX];
+static uint32_t g_host_fn_count;
+
+/* ---- deterministic mode (PC, NFS3_DET=1) -----------------------------------------------
+ * Every guest call site ticks a virtual clock by 1 us (x86.h X86_TICK) and every 1000 ticks the
+ * running thread yields, so time and thread switches depend only on what the game does. When no
+ * thread can run, the scheduler's sleep moves the clock to the next deadline (plat_pc.c). At each
+ * presented frame the guest memory, without the thread stacks, is hashed and logged: two lifter
+ * builds that translate correctly give the same hashes. NFS3_DET_FRAMES=n ends the run after n. */
+int x86_det;
+uint64_t rt_det_us;
+static uint32_t g_det_slice, g_det_frames, g_det_end;
+void x86_det_tick(Cpu *c) {
+    rt_det_us++;
+    if (++g_det_slice >= 1000u) { g_det_slice = 0; rt_yield(c); }
+}
+#define MAX_STACKS 64
+static uint32_t g_stack_lo[MAX_STACKS], g_stack_hi[MAX_STACKS], g_nstacks;
+void rt_det_start(void) {
+    const char *e = getenv("NFS3_DET_FRAMES");
+    x86_det = 1;
+    g_det_end = e ? (uint32_t)atoi(e) : 0;
+    rt_log("det: deterministic mode%s", g_det_end ? "" : " (no frame limit)");
+}
+static uint64_t det_hash(uint32_t lo, uint32_t hi, uint64_t h) {
+    uint32_t a;
+    for (a = lo; a + 8 <= hi; a += 8) { uint64_t v; memcpy(&v, x86_mem + a, 8); h = (h ^ v) * 0x100000001B3ull; h ^= h >> 29; }
+    return h;
+}
+void rt_det_frame(void) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    uint32_t at = 0, i;
+    if (!x86_det) return;
+    g_det_frames++;
+    for (;;) {                          /* the arena in address order, skipping every guest stack */
+        uint32_t next = g_arena_size, skip_to = 0;
+        for (i = 0; i < g_nstacks; i++)
+            if (g_stack_hi[i] > at && g_stack_lo[i] < next) { next = g_stack_lo[i] > at ? g_stack_lo[i] : at; skip_to = g_stack_hi[i]; }
+        h = det_hash(at, next, h);
+        if (next >= g_arena_size) break;
+        at = skip_to;
+    }
+    rt_log("det: frame %u t %.3f s hash %016llx", g_det_frames, rt_det_us / 1e6, (unsigned long long)h);
+    {   /* NFS3_DET_DUMP=frame,...: the whole arena to mem_<frame>.bin (in NFS3_DET_DUMP_DIR, default the
+         * working folder); two runs that differ in one input, dumped at the same frame, show where the
+         * game keeps what that input changed */
+        const char *e = getenv("NFS3_DET_DUMP");
+        while (e && *e) {
+            char *end;
+            if ((uint32_t)strtoul(e, &end, 10) == g_det_frames) {
+                char path[512];
+                FILE *f;
+                const char *d = getenv("NFS3_DET_DUMP_DIR");
+                snprintf(path, sizeof path, "%s/mem_%u.bin", d ? d : ".", g_det_frames);
+                if ((f = fopen(path, "wb")) != NULL) { fwrite(x86_mem, 1, g_arena_size, f); fclose(f); }
+                rt_log("det: arena written to %s", path);
+            }
+            e = *end ? end + 1 : end;
+        }
+    }
+    if (g_det_end && g_det_frames >= g_det_end) { rt_log("det: %u frames, done", g_det_frames); fflush(NULL); _Exit(0); }
+}
+
+/* ---- call trace (debug aid) ------------------------------------------------------- */
+#define TRACE_N X86_TRACE_N
+#define g_trace x86_trace_ring
+#define g_trace_pos x86_trace_pos
+unsigned int x86_trace_ring[X86_TRACE_N];
+unsigned int x86_trace_pos;
+volatile int x86_enter_all = 1;         /* every entry to x86_enter_slow: until the watch list is read, and while profiling */
+/* NFS3_WATCH=addr[,addr...] (hex): log the registers and stack on entry to those functions */
+static uint32_t g_watch[16];
+static int g_nwatch = -1;
+static void watch_init(void) {
+    const char *e = getenv("NFS3_WATCH");
+    g_nwatch = 0;
+    while (e && *e && g_nwatch < 16) {
+        char *end;
+        g_watch[g_nwatch++] = (uint32_t)strtoul(e, &end, 16);
+        e = *end ? end + 1 : end;
+    }
+}
+static void watch_hit(Cpu *c, uint32_t addr);
+
+/* Profiler (debug aid). Two parts, either or both on:
+ *  - sampling (USER/prof, --prof): a host thread samples the running guest thread's call stack about
+ *    every millisecond; function entries are counted exactly. rt_prof_dump logs the top functions by
+ *    self time (top of the stack) and by inclusive time (anywhere on it), with calls since the last dump.
+ *  - timers (USER/time or NFS3_TIME=addr,addr..): exact inclusive time and calls of a few functions,
+ *    and a histogram of how often each runs per frame (k ticks of the race loop, for example).
+ * Each guest thread has its own shadow stack: entries push, X86_RET pops, and an entry also drops
+ * frames whose stack pointer shows they have returned (left without a return). */
+#define PROF_N 16384u
+#define SMP_N 65536u
+#define PSTACK 128
+#define PST_N 16
+#define TIMER_N 8
+static int g_prof, g_timers;
+volatile int x86_prof_on;
+int rt_prof_on(void) { return g_prof; }
+static uint32_t prof_key[PROF_N], prof_smp[PROF_N], prof_incl[PROF_N], prof_call[PROF_N];
+static volatile uint32_t smp[SMP_N], smp_w;     /* per sample: depth n, then n addresses, top first */
+static uint32_t smp_r;
+typedef struct PStack {
+    Cpu *c;
+    volatile uint32_t addr[PSTACK], esp[PSTACK];
+    uint64_t t0[PSTACK];
+    uint8_t tim[PSTACK];                /* timer index + 1, or 0 */
+    volatile int n;
+} PStack;
+static PStack g_pst[PST_N];
+static PStack *g_pst_last;
+static uint32_t tim_addr[TIMER_N], tim_calls[TIMER_N], tim_frame[TIMER_N], tim_hist[TIMER_N][6], g_ntim;
+static uint64_t tim_us[TIMER_N];
+static uint32_t g_calls_total;          /* guest function entries since the last dump */
+
+static PStack *pst_of(Cpu *c) {
+    int i;
+    if (g_pst_last && g_pst_last->c == c) return g_pst_last;
+    for (i = 0; i < PST_N; i++) {
+        if (g_pst[i].c == c) return g_pst_last = &g_pst[i];
+        if (!g_pst[i].c) { g_pst[i].c = c; return g_pst_last = &g_pst[i]; }
+    }
+    return NULL;
+}
+
+static void pst_leave(PStack *p, int k) {   /* frame k returns */
+    if (p->tim[k]) { uint32_t t = p->tim[k] - 1u; tim_us[t] += plat_ticks_us() - p->t0[k]; }
+}
+
+static uint32_t prof_slot(uint32_t a);
+static void prof_enter(Cpu *c, uint32_t addr) {
+    uint32_t esp = c->r[4], t;
+    PStack *p = pst_of(c);
+    int n;
+    g_calls_total++;
+    if (g_prof) prof_call[prof_slot(addr)]++;
+    if (!p) return;
+    n = p->n;
+    while (n > 0 && p->esp[n - 1] <= esp) { n--; if (n < PSTACK) pst_leave(p, n); }   /* returned frames (the stack grows down) */
+    if (n < PSTACK) {
+        p->addr[n] = addr; p->esp[n] = esp; p->tim[n] = 0;
+        for (t = 0; t < g_ntim; t++)
+            if (tim_addr[t] == addr) { p->tim[n] = (uint8_t)(t + 1); p->t0[n] = plat_ticks_us(); tim_calls[t]++; tim_frame[t]++; break; }
+    }
+    p->n = n + 1;
+}
+/* check build: a lifted function returned with a register changed that the lifter proved it keeps
+ * (tools/lifter/preserve.py); the trace names the functions entered last */
+void x86_preserve_fail(Cpu *c, uint32_t mask) {
+    rt_fatal(c, "preserved-register proof failed: registers %02x changed (most recent function entry %08x)",
+             mask, x86_trace_ring[x86_trace_pos & (X86_TRACE_N - 1u)]);
+}
+
+void x86_prof_ret(Cpu *c) {
+    PStack *p = pst_of(c);
+    if (p && p->n > 0) { p->n--; if (p->n < PSTACK) pst_leave(p, p->n); }
+}
+
+static uint32_t prof_slot(uint32_t a) {
+    uint32_t h = (a * 2654435761u) >> 18;
+    while (prof_key[h] && prof_key[h] != a) h = (h + 1) & (PROF_N - 1);
+    prof_key[h] = a;
+    return h;
+}
+
+static void prof_sampler(void *arg) {
+    (void)arg;
+    for (;;) {
+        int n, i, k;
+        Cpu *c;
+        PStack *p = NULL;
+        plat_sleep_ms(1);
+        c = rt_running_cpu();
+        for (i = 0; c && i < PST_N; i++) if (g_pst[i].c == c) p = &g_pst[i];
+        if (!p) continue;
+        n = p->n; if (n > PSTACK) n = PSTACK;
+        k = n > 48 ? 48 : n;
+        smp[smp_w++ & (SMP_N - 1)] = (uint32_t)k;
+        for (i = 0; i < k; i++) smp[smp_w++ & (SMP_N - 1)] = p->addr[n - 1 - i];
+    }
+}
+
+void rt_prof_start(void) {
+    if (g_prof) return;
+    g_prof = 1;
+    x86_prof_on = 1; x86_enter_all = 1;
+    plat_thread_start(prof_sampler, NULL, 64 * 1024);
+    rt_log("profiler on");
+}
+
+void rt_prof_timers(const char *list) {
+    while (list && *list && g_ntim < TIMER_N) {
+        char *end;
+        uint32_t a = (uint32_t)strtoul(list, &end, 16);
+        if (end == list) break;
+        if (a) tim_addr[g_ntim++] = a;
+        list = *end ? end + 1 : end;
+    }
+    if (!g_ntim) return;
+    g_timers = 1;
+    x86_prof_on = 1; x86_enter_all = 1;
+    rt_log("profiler: %u timed functions", g_ntim);
+}
+int rt_prof_timers_on(void) { return g_timers; }
+
+/* end of a frame (rt_frame_stat): per timed function, how often it ran in this frame */
+static void prof_frame_end(void) {
+    uint32_t t;
+    for (t = 0; t < g_ntim; t++) { tim_hist[t][tim_frame[t] > 5 ? 5 : tim_frame[t]]++; tim_frame[t] = 0; }
+}
+
+void rt_prof_dump(void) {
+    uint32_t i, k, w = smp_w, total = 0, top[24];
+    if (g_timers) {
+        char buf[1400]; int n = 0;
+        for (i = 0; i < g_ntim && n < 1200; i++) {
+            n += snprintf(buf + n, sizeof buf - (size_t)n, " %x:%.1fms/%u(%u %u %u %u %u %u)", tim_addr[i],
+                          tim_us[i] / 1000.0, tim_calls[i], tim_hist[i][0], tim_hist[i][1], tim_hist[i][2], tim_hist[i][3],
+                          tim_hist[i][4], tim_hist[i][5]);
+            tim_us[i] = 0; tim_calls[i] = 0; memset(tim_hist[i], 0, sizeof tim_hist[i]);
+        }
+        rt_log("time: (ms/calls since last; frames with 0..5+ calls)%s; FDIV flag %u", buf, LD32(0x567858u));
+    }
+    if (!g_prof) { rt_log("prof: %u guest calls", g_calls_total); g_calls_total = 0; return; }
+    while (smp_r != w) {
+        uint32_t n = smp[smp_r++ & (SMP_N - 1)], i, j, seen[48];
+        if (n > 48 || (uint32_t)(w - smp_r) < n) { smp_r = w; break; }
+        for (i = 0; i < n; i++) {
+            uint32_t a = smp[(smp_r + i) & (SMP_N - 1)];
+            if (!i) { prof_smp[prof_slot(a)]++; total++; }
+            for (j = 0; j < i && seen[j] != a; j++) {}
+            seen[i] = a;
+            if (j == i) prof_incl[prof_slot(a)]++;
+        }
+        smp_r += n;
+    }
+    for (k = 0; k < 24; k++) {
+        uint32_t best = PROF_N;
+        for (i = 0; i < PROF_N; i++)
+            if (prof_key[i] && prof_smp[i] && (best == PROF_N || prof_smp[i] > prof_smp[best])) {
+                uint32_t j; for (j = 0; j < k && top[j] != i; j++) {}
+                if (j == k) best = i;
+            }
+        if (best == PROF_N) break;
+        top[k] = best;
+    }
+    {   /* self: percent of samples (tenths) and exact calls since the last dump */
+        char buf[1400]; int n = 0;
+        uint32_t j;
+        for (j = 0; j < k && n < 1300; j++) {
+            uint32_t pm = total ? prof_smp[top[j]] * 1000u / total : 0;
+            n += snprintf(buf + n, sizeof buf - (size_t)n, " %x:%u.%u%%/%u", prof_key[top[j]], pm / 10, pm % 10, prof_call[top[j]]);
+        }
+        rt_log("prof: %u samples, %u guest calls;%s", total, g_calls_total, buf);
+        g_calls_total = 0;
+    }
+    {   /* inclusive */
+        char buf[1400]; int n = 0;
+        uint32_t used[24], m;
+        for (m = 0; m < 24; m++) {
+            uint32_t best = PROF_N, j;
+            for (i = 0; i < PROF_N; i++)
+                if (prof_key[i] && prof_incl[i] && (best == PROF_N || prof_incl[i] > prof_incl[best])) {
+                    for (j = 0; j < m && used[j] != i; j++) {}
+                    if (j == m) best = i;
+                }
+            if (best == PROF_N) break;
+            used[m] = best;
+            if (n < 1300) {
+                uint32_t pm = total ? prof_incl[best] * 1000u / total : 0;
+                n += snprintf(buf + n, sizeof buf - (size_t)n, " %x:%u.%u%%", prof_key[best], pm / 10, pm % 10);
+            }
+        }
+        rt_log("prof incl:%s", buf);
+    }
+    memset(prof_incl, 0, sizeof prof_incl);
+    memset(prof_smp, 0, sizeof prof_smp);
+    memset(prof_call, 0, sizeof prof_call);
+}
+
+/* Frame statistics: a histogram of the game thread's per-frame work time in 0.1 ms bins. The tail is
+ * what matters for 60 fps (vsync turns a 17 ms frame into a 33 ms one), so the line shows p50, p95,
+ * p99, max, the frames over 16.7 ms and how long frames stayed on screen. */
+#define FS_BINS 500u                    /* 0..49.9 ms; longer frames go to the last bin */
+#define FS_N 300u
+static uint32_t fs_hist[FS_BINS], fs_n, fs_over, fs_vb[4];
+static uint64_t fs_max, fs_sum;
+
+/* Native A/B (PS3: USER/ab lists native addresses, one-shot): every other 30 frames the listed natives
+ * decline (native.c), and each statistics line adds the mean work time of both halves, so one run
+ * compares them on the same stretch of road. */
+uint32_t rt_nat_ab[16];
+int rt_nat_ab_old;
+static uint64_t ab_sum[2], ab_all[2];
+static uint32_t ab_n[2], ab_alln[2];
+
+static uint32_t fs_pct(uint32_t pct) {
+    uint32_t want = (fs_n * pct + 99u) / 100u, acc = 0, i;
+    for (i = 0; i < FS_BINS; i++) { acc += fs_hist[i]; if (acc >= want) return i; }
+    return FS_BINS - 1;
+}
+
+/* ---- frame-locked guest clock (benchmarks) -------------------------------------------------
+ * USER/fixclock (consoles) or NFS3_FIXCLOCK=1 (PC): the game's clock (timeGetTime, GetTickCount)
+ * advances 1/60 s per presented frame, so a race plays the same simulation whatever a frame costs
+ * and two builds can be compared run against run. While no frame is presented for over 100 ms
+ * (loading) it follows the host clock, so the game's waits still end. */
+int rt_fixclock;
+static uint64_t fix_us, fix_host;
+uint32_t rt_guest_ms(void) {
+    uint64_t h;
+    if (!rt_fixclock) return plat_ticks_ms();
+    h = plat_ticks_us();
+    if (!fix_host) fix_us = fix_host = h;
+    if (h - fix_host > 100000u) { fix_us += h - fix_host; fix_host = h; }
+    return (uint32_t)(fix_us / 1000u);
+}
+static void fixclock_frame(void) {
+    if (!rt_fixclock || !fix_host) return;
+    fix_us += 16667u;
+    fix_host = plat_ticks_us();
+}
+
+/* the frame statistics' windows start again here (the autopilot's first race frame), so with the
+ * frame-locked clock every run's windows cover the same stretch of the race */
+void rt_frame_stat_restart(const char *why) {
+    rt_log("frames: windows restart (%s)", why);
+    memset(fs_hist, 0, sizeof fs_hist);
+    memset(fs_vb, 0, sizeof fs_vb);
+    fs_n = fs_over = 0; fs_max = fs_sum = 0;
+}
+
+void rt_frame_stat(uint64_t work_us, uint32_t vblanks) {
+    fixclock_frame();
+    uint32_t b = (uint32_t)(work_us / 100u);
+    if (b >= FS_BINS) b = FS_BINS - 1;
+    fs_hist[b]++; fs_n++; fs_sum += work_us;
+    if (work_us > fs_max) fs_max = work_us;
+    if (work_us > 16683u) fs_over++;
+    if (vblanks) fs_vb[vblanks > 3 ? 3 : vblanks - 1]++;
+    if (g_timers) prof_frame_end();
+    if (rt_nat_ab[0]) {
+        ab_sum[rt_nat_ab_old] += work_us; ab_n[rt_nat_ab_old]++;
+        if (fs_n % 30u == 0) rt_nat_ab_old ^= 1;
+    }
+    if (fs_n < FS_N) return;
+    if (rt_nat_ab[0] && ab_n[0] && ab_n[1]) {
+        ab_all[0] += ab_sum[0]; ab_all[1] += ab_sum[1]; ab_alln[0] += ab_n[0]; ab_alln[1] += ab_n[1];
+        rt_log("native A/B: natives on %.2f ms, off %.2f ms (this line); all lines on %.2f off %.2f ms",
+               ab_sum[0] / 1000.0 / ab_n[0], ab_sum[1] / 1000.0 / ab_n[1],
+               ab_all[0] / 1000.0 / ab_alln[0], ab_all[1] / 1000.0 / ab_alln[1]);
+        ab_sum[0] = ab_sum[1] = 0; ab_n[0] = ab_n[1] = 0;
+    }
+    {
+        uint32_t p50 = fs_pct(50), p95 = fs_pct(95), p99 = fs_pct(99);
+        rt_log("frames: %u, work avg %.1f p50 %u.%u p95 %u.%u p99 %u.%u max %.1f ms, %u over 16.7; on screen 1/2/3+ vblanks %u/%u/%u",
+               fs_n, fs_sum / 1000.0 / fs_n, p50 / 10, p50 % 10, p95 / 10, p95 % 10, p99 / 10, p99 % 10, fs_max / 1000.0,
+               fs_over, fs_vb[0], fs_vb[1], fs_vb[2] + fs_vb[3]);
+    }
+    memset(fs_hist, 0, sizeof fs_hist);
+    memset(fs_vb, 0, sizeof fs_vb);
+    fs_n = fs_over = 0; fs_max = fs_sum = 0;
+}
+
+void x86_trace_enter(Cpu *c, uint32_t addr) { X86_ENTER(addr); }
+
+void x86_enter_slow(Cpu *c, uint32_t addr) {
+    int i;
+    if (g_nwatch < 0) watch_init();
+    x86_enter_all = x86_prof_on || g_nwatch > 0;
+    if (x86_prof_on) prof_enter(c, addr);
+    if (g_nwatch > 0)
+        for (i = 0; i < g_nwatch; i++) if (g_watch[i] == addr) watch_hit(c, addr);
+    if (g_trace_pos & 63) return;       /* the rest every 64th entry */
+    if (!(g_trace_pos & 0xFFFF)) {      /* NFS3_DUMP_AFTER=s: one dump of where the game is, s seconds in */
+        static uint32_t at = 1;
+        if (at == 1) { const char *e = getenv("NFS3_DUMP_AFTER"); at = e ? plat_ticks_ms() + 1000u * (uint32_t)atoi(e) : 0; }
+        if (at && (int32_t)(plat_ticks_ms() - at) >= 0) { at = 0; rt_log("dump (NFS3_DUMP_AFTER), thread %x:", c->thread_id); rt_dump(c); rt_sched_dump(); }
+    }
+    rt_preempt_point(c);
+}
+
+static FILE *g_log;                     /* consoles have no stderr: log to a file */
+#define LOG (g_log ? g_log : stderr)
+
+void rt_log_open(const char *path) { g_log = fopen(path, "w"); }
+
+void rt_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(LOG, fmt, ap);
+    va_end(ap);
+    fputc('\n', LOG);
+    fflush(LOG);
+}
+
+void rt_dump(Cpu *c) {
+    uint32_t i;
+    if (c) {
+        fprintf(LOG, "eax=%08x ecx=%08x edx=%08x ebx=%08x\nesp=%08x ebp=%08x esi=%08x edi=%08x\n",
+                EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI);
+        if (ESP + 32 < g_arena_size) {
+            fprintf(LOG, "stack:");
+            for (i = 0; i < 8; i++) fprintf(LOG, " %08x", LD32(ESP + i * 4));
+            fputc('\n', LOG);
+        }
+    }
+    fprintf(LOG, "recent functions (newest first):");
+    for (i = 1; i <= 64 && i <= g_trace_pos; i++) fprintf(LOG, " %08x", g_trace[(g_trace_pos - i) & (TRACE_N - 1)]);
+    fputc('\n', LOG);
+    fflush(LOG);
+}
+
+static void watch_hit(Cpu *c, uint32_t addr) {
+    fprintf(LOG, "watch %08x: eax=%08x edx=%08x ebx=%08x ecx=%08x ret=%08x", addr, EAX, EDX, EBX, ECX, LD32(ESP));
+    if (EDX > 0x400000 && EDX < g_arena_size && LD8(EDX) >= 32 && LD8(EDX) < 127)
+        fprintf(LOG, " edx=\"%.40s\"", (const char *)X86_PTR(EDX));
+    {   /* NFS3_WATCH_MEM=addr[,addr...]: dwords to show at every watch hit */
+        const char *e = getenv("NFS3_WATCH_MEM");
+        while (e && *e) {
+            char *end;
+            uint32_t a = (uint32_t)strtoul(e, &end, 16);
+            if (a && a + 4 < g_arena_size) fprintf(LOG, " [%x]=%08x", a, LD32(a));
+            e = *end ? end + 1 : end;
+        }
+    }
+    if (getenv("NFS3_WATCH_MEM")) { fputc('\n', LOG); fflush(LOG); return; }
+    if (EAX >= 0x10000 && EAX < g_arena_size - 32) {   /* not EAX + 32: wraps for EAX near 2^32 */
+        int i;
+        fprintf(LOG, " [eax]:");
+        for (i = 0; i < 32; i++) fprintf(LOG, " %02x", LD8(EAX + (uint32_t)i));
+    }
+    fputc('\n', LOG);
+    fflush(LOG);
+}
+
+void rt_fatal(Cpu *c, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(LOG, "FATAL: ");
+    vfprintf(LOG, fmt, ap);
+    va_end(ap);
+    fputc('\n', LOG);
+    rt_dump(c);
+    if (g_log) fclose(g_log);
+    exit(3);
+}
+
+void x86_trap(Cpu *c, uint32_t addr, const char *what) {
+    rt_fatal(c, "trap at %08x: %s", addr, what);
+}
+
+void rt_last_error(uint32_t e) { g_last_error = e; }
+uint32_t rt_get_last_error(void) { return g_last_error; }
+
+/* ---- dispatch --------------------------------------------------------------------- */
+void x86_icall(Cpu *c, uint32_t target) {
+    const X86Module *m = g_module;
+    if (target >= m->code_lo && target < m->code_hi) {
+        uint16_t k = g_fn_map[target - m->code_lo];
+        if (k) { m->funcs[k - 1].fn(c); return; }
+        rt_fatal(c, "indirect call to %08x: not a known function entry (add it as a lifter root)", target);
+    }
+    if (target >= HOST_FN_BASE && target < HOST_FN_BASE + g_host_fn_count * 4u) {
+        g_host_fns[(target - HOST_FN_BASE) >> 2](c);
+        return;
+    }
+    if (m->nimports && target >= m->imports[0].slot && target <= m->imports[m->nimports - 1].slot) {
+        uint32_t i;
+        for (i = 0; i < m->nimports; i++)
+            if (m->imports[i].slot == target) { x86_imports[i](c); return; }
+    }
+    rt_fatal(c, "indirect call to %08x: outside any module", target);
+}
+
+uint32_t rt_host_fn(X86Fn fn, const char *name) {
+    uint32_t i;
+    for (i = 0; i < g_host_fn_count; i++)
+        if (g_host_fns[i] == fn) return HOST_FN_BASE + i * 4u;
+    if (g_host_fn_count == HOST_FN_MAX) rt_fatal(NULL, "host function table full");
+    g_host_fns[g_host_fn_count] = fn;
+    g_host_fn_names[g_host_fn_count] = name;
+    return HOST_FN_BASE + 4u * g_host_fn_count++;
+}
+
+#define RETURN_SENTINEL 0x000FFFF0u
+
+void rt_call(Cpu *c, uint32_t target, int nargs, ...) {
+    uint32_t args[16];
+    int i;
+    va_list ap;
+    va_start(ap, nargs);
+    for (i = 0; i < nargs; i++) args[i] = va_arg(ap, uint32_t);
+    va_end(ap);
+    for (i = nargs - 1; i >= 0; i--) PUSH32(c, args[i]);
+    PUSH32(c, RETURN_SENTINEL);
+    x86_icall(c, target);
+}
+
+/* ---- unresolved imports ----------------------------------------------------------- */
+static void unresolved(Cpu *c, uint32_t i) {
+    rt_fatal(c, "unimplemented import %s.%s (called from %08x)", g_module->imports[i].dll, g_module->imports[i].name, LD32(ESP));
+}
+#define S1(n) static void stub_##n(Cpu *c) { unresolved(c, n); }
+#define S8(n) S1(n##0) S1(n##1) S1(n##2) S1(n##3) S1(n##4) S1(n##5) S1(n##6) S1(n##7)
+#define S64(n) S8(n##0) S8(n##1) S8(n##2) S8(n##3) S8(n##4) S8(n##5) S8(n##6) S8(n##7)
+S64(00) S64(01) S64(02) S64(03)
+#define R1(n) stub_##n,
+#define R8(n) R1(n##0) R1(n##1) R1(n##2) R1(n##3) R1(n##4) R1(n##5) R1(n##6) R1(n##7)
+#define R64(n) R8(n##0) R8(n##1) R8(n##2) R8(n##3) R8(n##4) R8(n##5) R8(n##6) R8(n##7)
+static const X86Fn g_stubs[256] = { R64(00) R64(01) R64(02) R64(03) };
+
+static X86Fn find_hle(const char *dll, const char *name) {
+    const HleEntry *tables[] = { hle_sched, hle_user, hle_module, hle_dinput, hle_kernel32, hle_user32, hle_misc, hle_sock };
+    size_t t;
+    for (t = 0; t < sizeof tables / sizeof tables[0]; t++) {
+        const HleEntry *e;
+        for (e = tables[t]; e->name; e++)
+            if (!strcmp(e->name, name) && !strcmp(e->dll, dll)) return e->fn;
+    }
+    return NULL;
+}
+
+/* ---- PE loader -------------------------------------------------------------------- */
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t rd32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
+
+static void load_image(const X86Module *m) {
+    char path[1200];
+    FILE *f;
+    long len;
+    uint8_t *file;
+    uint32_t pe, nsec, opt, i, missing = 0;
+    snprintf(path, sizeof path, "%s/%s", g_host_root, m->file);
+    f = fopen(path, "rb");
+    if (!f) rt_fatal(NULL, "cannot open %s", path);
+    fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
+    file = (uint8_t *)malloc((size_t)len);
+    if (fread(file, 1, (size_t)len, f) != (size_t)len) rt_fatal(NULL, "short read on %s", path);
+    fclose(f);
+    pe = rd32(file + 0x3C);
+    if (rd32(file + pe) != 0x4550) rt_fatal(NULL, "%s is not a PE file", path);
+    nsec = rd16(file + pe + 6);
+    opt = pe + 24;
+    if (rd32(file + opt + 28) != m->base || rd32(file + opt + 16) + m->base != m->entry)
+        rt_fatal(NULL, "%s does not match the executable this build was lifted from", path);
+    for (i = 0; i < nsec; i++) {
+        const uint8_t *s = file + opt + rd16(file + pe + 20) + i * 40;
+        uint32_t va = rd32(s + 12), rawsize = rd32(s + 16), raw = rd32(s + 20), flags = rd32(s + 36);
+        if (raw && rawsize && !((flags & 0x80) && !(flags & 0x40)) && raw + rawsize <= (uint32_t)len)
+            memcpy(X86_PTR(m->base + va), file + raw, rawsize);
+    }
+    free(file);
+
+    g_fn_map = (uint16_t *)calloc(m->code_hi - m->code_lo, sizeof(uint16_t));
+    if (m->nfuncs >= 0xFFFF) rt_fatal(NULL, "too many functions for the dispatch map");
+    for (i = 0; i < m->nfuncs; i++) g_fn_map[m->funcs[i].addr - m->code_lo] = (uint16_t)(i + 1);
+
+    x86_imports = (X86Fn *)calloc(m->nimports, sizeof(X86Fn));
+    if (m->nimports > 256) rt_fatal(NULL, "too many imports");
+    for (i = 0; i < m->nimports; i++) {
+        X86Fn fn = find_hle(m->imports[i].dll, m->imports[i].name);
+        if (!fn) { fn = g_stubs[i]; missing++; rt_log("import not implemented: %s!%s", m->imports[i].dll, m->imports[i].name); }
+        x86_imports[i] = fn;
+        ST32(m->imports[i].slot, m->imports[i].slot);   /* a slot's value dispatches to itself */
+    }
+    rt_log("loaded %s: %u functions, %u imports (%u not implemented yet)", m->file, m->nfuncs, m->nimports, missing);
+}
+
+/* ---- threads ---------------------------------------------------------------------- */
+static uint32_t g_next_tid = 0x100;
+
+Cpu *rt_cpu_new(uint32_t stack_size) {
+    Cpu *c = (Cpu *)calloc(1, sizeof(Cpu));
+    uint32_t stack = galloc_aligned(stack_size, 4096);
+    uint32_t tib = galloc(0x1000);
+    if (!stack || !tib) rt_fatal(NULL, "out of guest memory for a thread stack");
+    c->stack_lo = stack;
+    c->stack_hi = stack + stack_size;
+    if (g_nstacks < MAX_STACKS) { g_stack_lo[g_nstacks] = stack; g_stack_hi[g_nstacks++] = stack + stack_size; }
+    ESP = c->stack_hi - 64;
+    c->fs_base = tib;
+    c->thread_id = g_next_tid++;
+    ST32(tib + 0x00, 0xFFFFFFFFu);      /* exception list: none */
+    ST32(tib + 0x04, c->stack_hi);
+    ST32(tib + 0x08, c->stack_lo);
+    ST32(tib + 0x18, tib);
+    ST32(tib + 0x24, c->thread_id);
+    x87_fninit(c);
+    return c;
+}
+
+void rt_start(const X86Module *m, const char *host_root) {
+    Cpu *c;
+    g_module = m;
+    snprintf(g_host_root, sizeof g_host_root, "%s", host_root);
+    x86_mem = (uint8_t *)plat_alloc_arena(g_arena_size);
+    if (!x86_mem) rt_fatal(NULL, "cannot allocate the %u MB guest arena", g_arena_size >> 20);
+    {   /* byte order self-test: guest memory must read little-endian on every host */
+        static const uint8_t probe[8] = {0x78, 0x56, 0x34, 0x12, 0x00, 0x00, 0x80, 0x3F};
+        memcpy(x86_mem + 16, probe, 8);
+        if (LD32(16) != 0x12345678u || LD16(16) != 0x5678u || LDF32(20) != 1.0f)
+            rt_fatal(NULL, "byte order self-test failed: x86.h does not match this host");
+        ST32(16, 0); ST32(20, 0);
+        rt_log("host: %s-endian, %u-bit pointers, arena %u MB", X86_HOST_BIG_ENDIAN ? "big" : "little",
+               (unsigned)(sizeof(void *) * 8), g_arena_size >> 20);
+    }
+    load_image(m);
+    galloc_init((m->base + m->size + 0xFFFFu) & ~0xFFFFu, g_arena_size);
+    c = rt_cpu_new(1024 * 1024);
+    rt_main_thread(c);
+    PUSH32(c, RETURN_SENTINEL);
+    x86_icall(c, m->entry);
+    rt_log("program entry returned, eax=%08x", EAX);
+}

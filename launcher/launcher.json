@@ -1,0 +1,29 @@
+{
+  "title": "Need for Speed III: Hot Pursuit",
+  "repo": "Buyukcaglar/NFS3",
+  "accent": "#c8102e",
+  "note": {
+    "default": "Nothing is compiled: the setup downloads this project's newest Windows release from GitHub (about 5 MB) and points it at your game. It needs Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 (veg.by) applied: the folder that holds nfs3.exe, fedata and gamedata. Windows only."
+  },
+  "game": {
+    "name": "Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1",
+    "files": [
+      "nfs3.exe",
+      "fedata",
+      "gamedata"
+    ]
+  },
+  "setup": {
+    "windows": [
+      "powershell",
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "launcher\\setup.ps1",
+      "-Game",
+      "{game}"
+    ]
+  },
+  "play": "* (recomp).cmd"
+}

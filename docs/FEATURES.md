@@ -1,0 +1,129 @@
+# Features (v1.0)
+
+Everything here applies to every platform unless a platform is named.
+
+## The game
+
+- **The whole game.** All tracks and cars, Hot Pursuit (police chases), Single Race, Tournament,
+  Knockout, Practice, replays and ghosts, the showcase and the car screens. It is the PC game with the
+  Modern Patch v1.6.1, translated from its program, so handling, physics and AI are the original's.
+- **Modern Patch v1.6.1 features** come with the translated program:
+  - widescreen field of view (H+) with a centred horizon;
+  - the HUD laid out per resolution;
+  - Rear View Detail, Rear View Camera and the Fog setting;
+  - rotating wheels and better models on the other cars, and mirrors that no longer vanish;
+  - High car detail and the fixes for high-poly cars;
+  - faster loading.
+- **The highest graphics settings by default.** Every option starts on, high or full: View Distance,
+  Car Detail, Horizon, Special Effects, Fog, Rear View.
+- **Default cameras:** cameras 3 and 4 are Roof Cam and Bumper Cam. In the original game they were None.
+- **Settings the consoles fix, whatever `nfs3.ini` says:**
+  - textures up to 2048x2048;
+  - no wait on the loading screen;
+  - no PC screenshot tool (the consoles have their own).
+
+## Picture
+
+- **Native renderers:** RSX (PS3), GXM (PS Vita) and OpenGL 2.1 (Windows). They take the place of the
+  game's 3D drivers.
+- **Race resolution:** 1920x1080 on PS3 and 960x544 on PS Vita. On Windows the race follows the window's
+  size; the window can be resized, and Alt+Enter switches full screen.
+- **Menus and movies** are drawn at 640x480, scaled to the screen and centred. The front end's art is
+  smoothed where scaling would make it jagged.
+- **Effects:**
+  - fog (per vertex, as the DX7 renderer does);
+  - additive light shafts and glows;
+  - sky and horizon, tyre smoke, car reflections in the showroom.
+- **Depth:** 24-bit depth, with no z-fighting.
+
+## Sound
+
+- The game's own mixer, played at 48 kHz on the consoles: engine, effects, speech and music.
+
+## Controls
+
+- **PS3:** DUALSHOCK 3.
+  - Analog steering on the left stick.
+  - Analog gas (R2) and brake (L2).
+  - Force feedback on the controller's two motors: collisions, surfaces, wheel forces.
+- **PS Vita:** the built-in controls.
+  - Gas on R, brake on square, handbrake and horn on the rear touch.
+  - On a PlayStation TV with a DUALSHOCK 3 or 4, that controller rumbles.
+- **Windows:**
+  - the keyboard (the game's own keys);
+  - the first game controller SDL finds, with the same layout as the PS3 and with rumble.
+- **Remapping:** the game's Controls menu can change every button.
+- **Player names:**
+  - PS3 and PS Vita: typed with the system's on-screen keyboard.
+  - Windows: typed with the keyboard.
+
+## Saves
+
+- **What is saved:** settings, records, player history, tournaments, knockouts, ghosts and replays.
+- **Where:**
+  - Windows: `USER` beside `nfs3.exe`.
+  - PS3: `/dev_hdd0/game/NFS300001/USRDIR/USER`.
+  - PS Vita: `ux0:data/NFS3/USER`.
+- **Game files are never written to,** so replacing the game files keeps the saves.
+
+## Network play
+
+- **LAN (the game's IPX mode):**
+  - Every PC, PS3 and PS Vita running this port on one network sees the others' games, with nothing to
+    set up.
+  - Packets travel as UDP on ports 21800-21815.
+- **Online:**
+  - Opening the IPX screen also joins this port's room in the [nfs3.xyz](https://nfs3.xyz) lobby,
+    "NFS3 PS3/Vita/PC port". Players there race through the lobby's relay.
+  - The port tells the lobby its own build tag. Browser players run a different program, and the lobby
+    keeps different builds apart, as races between them would not stay in step.
+  - Settings, in `USER/online.txt`:
+
+    | Setting | What it does |
+    |---|---|
+    | `online=0` | LAN only |
+    | `name=` | your name in the lobby |
+    | `room=` | another room's code |
+    | `password=` | that room's password |
+
+- **TCP/IP mode** uses the system's sockets directly.
+- **Tested:** races between PCs, on the LAN and through the relay. Races with and between consoles use
+  the same code but have not been tried yet.
+
+## Game releases
+
+- **Supported:** game folders made from these PC discs are accepted. The game's own text language and
+  speech can be chosen with `import_disc.py language`.
+  - Need for Speed III: Hot Pursuit, Classics;
+  - USA/Asia (En,Es);
+  - USA Walmart Edition;
+  - USA Rerelease;
+  - Europe (En,Es,Sv), with its Alt and Rerelease discs;
+  - Europe (En,Fr,De) Rerelease 2001-06-14, plain and Alt;
+  - Europe (En,Fr,De) Sold Out Software, plain and Alt.
+- **Not supported:** the USA OEM "try before you buy" disc keeps its game files encrypted until
+  purchase.
+- **PC installations:** a folder with the Modern Patch v1.6.1 applied works, whichever 3D driver its
+  `nfs3.ini` names. The port always uses its own renderer.
+
+## Performance
+
+| | Highest settings, View Distance Full |
+|---|---|
+| Windows | full speed (60 fps and more) |
+| PS3 | about 43 fps; faster with a shorter View Distance |
+| PS Vita | about 30 fps |
+
+**How the speed comes:**
+- The translated code is optimised by the recompiler:
+  - registers and flags kept in local variables;
+  - the x87 stack in local variables;
+  - compares and branches fused into plain C comparisons;
+  - float loads batched.
+- Hot routines have native versions: the scenery transform, quad and triangle submission, the polygon
+  flush and the bucket sort.
+
+## Exit
+
+- **Quit to System** returns to the XMB on PS3 and to LiveArea on PS Vita.
+- **Quit Game** in the PS button menu also works on PS3.

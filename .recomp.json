@@ -1,0 +1,57 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Need for Speed III: Hot Pursuit",
+  "wikidata": "Q1139007",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "original": {
+    "region": "USA/Europe (any PC disc release), English and other languages",
+    "revision": "nfs3.exe of the Modern Patch v1.6.1 by VEG (1,698,304 bytes), applied over the retail game",
+    "sha1": "7cffdefea76042c5bdc29b3f44c916ce5fbfc87c"
+  },
+  "project": "Need for Speed III: Hot Pursuit native port (NFS3)",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "PS3",
+    "PS Vita"
+  ],
+  "approach": "Static recompilation of the Modern Patch's nfs3.exe to byte-order-neutral C, with native renderer (RSX, GXM, OpenGL), sound, input and Win32 runtime; no emulator or compatibility layer",
+  "maintainers": [
+    {
+      "name": "Onur BUYUKCAGLAR",
+      "link": "https://github.com/Buyukcaglar"
+    }
+  ],
+  "links": [
+    {
+      "label": "RecompLauncher",
+      "url": "https://recomplauncher.com"
+    },
+    {
+      "label": "RecompStore developer page",
+      "url": "https://recompstore.com/dev/buyukcaglar"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "recomplauncher.json",
+      "format": "RecompLauncher"
+    },
+    {
+      "path": "launcher/launcher.json",
+      "format": "sp00nznet recomp-launcher"
+    }
+  ],
+  "tags": [
+    "need-for-speed",
+    "electronic-arts",
+    "racing",
+    "windows-95",
+    "1998",
+    "force-feedback",
+    "network-play",
+    "static-recompilation"
+  ],
+  "notes": "v1.0 is the first release (Windows, PS3, PS Vita): 1920x1080 on PS3 and 960x544 on PS Vita with the Modern Patch's widescreen view and all graphics options at their highest, DUALSHOCK 3 rumble, LAN play between all ports and online play through the nfs3.xyz lobby. Game folders from every US and European PC disc release work; the downloads contain no game data."
+}

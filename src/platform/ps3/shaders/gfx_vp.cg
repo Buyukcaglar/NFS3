@@ -1,0 +1,32 @@
+/* PS3 renderer (gfx_ps3.c): the game's pre-transformed vertices (pixels, z 0..1, rhw) to clip space with
+   w = 1/rhw, so textures and colours are interpolated perspective-correctly. The per-draw state arrives as
+   constants and is handed to the fragment program as varyings, which keeps that program free of
+   uniforms (they would have to be patched into its microcode).
+   Every varying is a float2: the RSX interpolates a texture coordinate perspective-correctly only in
+   its 2D mode, which carries x and y (gfx_ps3.c sets that mode; in the 3D mode cgcomp picks for
+   float4 varyings, values came out multiplied by 1/w).
+   Vertex colours are bytes A,R,G,B (big-endian 0xAARRGGBB words). */
+void main(float4 pos : POSITION, float4 col : COLOR0, float4 spec : COLOR1, float2 uv : TEXCOORD0,
+          uniform float4 scale, uniform float4 op, uniform float4 flags, uniform float4 fogcol,
+          out float4 opos : POSITION, out float2 ouv : TEXCOORD0,
+          out float2 o_rg : TEXCOORD1, out float2 o_ba : TEXCOORD2,
+          out float2 o_srg : TEXCOORD3, out float2 o_sbf : TEXCOORD4,
+          out float2 o_op : TEXCOORD5, out float2 o_opz : TEXCOORD6, out float2 o_fog : TEXCOORD7)
+{
+    float r = pos.w * scale.z;          /* the draw's power-of-two factor (gfx_draw) */
+    r = r > 0.0 ? r : 1.0;              /* rhw <= 0 (2D) and NaN: w = 1; selected before the divide */
+    float w = 1.0 / r;
+    float2 ndc = float2(pos.x * scale.x - 1.0, 1.0 - pos.y * scale.y);
+    /* The menus draw at exactly z = 0 or z = 1, on the near or far plane: OpenGL keeps such
+       primitives, the RSX clips them away. Keep z just inside. */
+    float z = clamp(pos.z, 0.0001, 0.9999);
+    opos = float4(ndc * w, (z * 2.0 - 1.0) * w, w);
+    ouv = uv;
+    o_rg = col.yz;                      /* red, green */
+    o_ba = col.wx;                      /* blue, alpha */
+    o_srg = spec.yz * flags.x;          /* specular red, green */
+    o_sbf = float2(spec.w * flags.x, flags.y > 0.5 ? spec.x : 1.0);   /* specular blue; fog factor, 1 = no fog */
+    o_op = op.xy;                       /* modulate weight (1, 2, 4), decal weight */
+    o_opz = float2(op.z, fogcol.z);     /* add weight, fog blue */
+    o_fog = fogcol.xy;                  /* fog red, green */
+}

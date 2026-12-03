@@ -1,0 +1,105 @@
+/* PS3 entry point. Game files live in USRDIR/GAME, the log and saves in USRDIR/USER. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <sys/process.h>
+#include <sys/stat.h>
+#include <sysutil/sysutil.h>
+#include <unistd.h>
+
+#include "audio.h"
+#include "gfx.h"
+#include "input.h"
+#include "plat.h"
+
+#include "rt.h"
+
+#define APP_DIR "/dev_hdd0/game/NFS300001/USRDIR"
+
+SYS_PROCESS_PARAM(1001, 0x10000)        /* the primary thread only polls the system (main) */
+
+extern const X86Module nfs3_module;
+void thrash_register(void);
+void eacsnd_register(void);
+
+/* The system's "Quit Game" (PS button menu) arrives as a sysutil event, delivered only through
+ * sysUtilCheckCallback. The game's threads block in guest waits for long stretches (the main
+ * thread too), so the primary thread stays a host loop that polls it, as in the NFSSE port, and
+ * the game runs on a host thread of its own. */
+static volatile int exit_requested;
+void input_osk_event(u64 status);       /* input_ps3.c */
+
+static void on_sysutil(u64 status, u64 param, void *user) {
+    (void)param; (void)user;
+    if (status == SYSUTIL_EXIT_GAME) exit_requested = 1;
+    else if (status == SYSUTIL_MENU_OPEN) rt_log("system menu open");
+    else if (status == SYSUTIL_MENU_CLOSE) rt_log("system menu closed");
+    else if (status >= SYSUTIL_OSK_LOADED && status <= SYSUTIL_OSK_INPUT_CANCELED) input_osk_event(status);
+}
+
+void gfx_park(void);                    /* gfx_ps3.c */
+
+/* The game's own exit (Quit to System): the main loop below shuts down as for the system's Quit
+ * Game; this thread leaves the RSX idle and parks. Calling exit here skipped all that. */
+static void game_exit(int code) {
+    (void)code;
+    exit_requested = 1;
+    gfx_park();
+}
+
+static void game_thread(void *arg) {
+    (void)arg;
+    rt_exit_hook = game_exit;
+    thrash_register();
+    eacsnd_register();
+    rt_start(&nfs3_module, APP_DIR "/GAME");
+    exit(0);
+}
+
+int main(void) {
+    mkdir(APP_DIR "/USER", 0777);
+    rt_log_open(APP_DIR "/USER/nfs3.log");
+    {   /* API tracing only when asked for: USER/trace exists */
+        struct stat st;
+        g_log_api = stat(APP_DIR "/USER/trace", &st) == 0;
+        if (stat(APP_DIR "/USER/prof", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/prof"); rt_prof_start(); }
+        if (stat(APP_DIR "/USER/smt_burn", &st) == 0) { extern int gfx_smt_burn; sysLv2FsUnlink(APP_DIR "/USER/smt_burn"); gfx_smt_burn = 1; }   /* gfx_ps3.c */
+        if (stat(APP_DIR "/USER/fixclock", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/fixclock"); rt_fixclock = 1; }   /* frame-locked game clock (core.c), one-shot */
+        {   /* USER/worker: the driver worker thread (thrash.c), one-shot */
+            extern int thrash_worker_on;
+            if (stat(APP_DIR "/USER/worker", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/worker"); thrash_worker_on = 1; }
+        }
+        {   /* USER/time: exact timers for the functions listed in it (one-shot, like USER/prof) */
+            FILE *f = fopen(APP_DIR "/USER/time", "r");
+            if (f) { char b[256] = ""; size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; fclose(f); sysLv2FsUnlink(APP_DIR "/USER/time"); rt_prof_timers(b); }
+        }
+        {   /* USER/ab: native addresses for the A/B test (core.c), one-shot */
+            FILE *f = fopen(APP_DIR "/USER/ab", "r");
+            if (f) {
+                extern uint32_t rt_nat_ab[16];
+                char b[256] = "", *e = b;
+                size_t n = fread(b, 1, sizeof b - 1, f);
+                int i = 0;
+                b[n] = 0; fclose(f); sysLv2FsUnlink(APP_DIR "/USER/ab");
+                while (*e && i < 16) { char *end; uint32_t v = (uint32_t)strtoul(e, &end, 16); if (end == e) break; if (v) rt_nat_ab[i++] = v; e = *end ? end + 1 : end; }
+            }
+        }
+    }
+    g_arena_size = 112u * 1024u * 1024u;
+    snprintf(g_user_root, sizeof g_user_root, "%s", APP_DIR "/USER");   /* saves survive a reinstall */
+    sysUtilRegisterCallback(0, on_sysutil, NULL);
+    if (plat_thread_start(game_thread, NULL, 0x200000)) {   /* lifted calls nest on the host stack */
+        rt_log("cannot start the game thread");
+        return 1;
+    }
+    while (!exit_requested) {
+        sysUtilCheckCallback();
+        usleep(20 * 1000);
+    }
+    /* The game keeps nothing that needs saving here; stop the motors and leave. */
+    rt_log("leaving");
+    input_rumble(0, 0);
+    audio_close();
+    if (!gfx_stop(1500)) rt_log("no frame within 1.5 s; leaving with the RSX possibly busy");
+    exit(0);
+}

@@ -1,0 +1,138 @@
+# Need for Speed III: Hot Pursuit — native port for PlayStation 3, PS Vita and Windows
+
+A native port of **Need for Speed III: Hot Pursuit** (1998) with the community **Modern Patch v1.6.1**,
+for **PlayStation 3**, **PS Vita** and **Windows**. The game program is translated to C by this
+project's own static recompiler. It runs natively with its own renderer, sound and controls. There is
+no emulator and no Windows compatibility layer.
+
+**The downloads contain no game data. You need your own copy of the game** (a PC disc) and the free
+[Modern Patch v1.6.1 by VEG](https://veg.by/en/projects/nfs3/).
+
+![PS3, 1920x1080](https://raw.githubusercontent.com/Buyukcaglar/NFS3/media/screenshots/nfs3-ps3.png)
+
+| PS Vita, 960x544 | PS3 |
+|---|---|
+| ![PS Vita](https://raw.githubusercontent.com/Buyukcaglar/NFS3/media/screenshots/nfs3-psvita.png) | ![PS3](https://raw.githubusercontent.com/Buyukcaglar/NFS3/media/screenshots/nfs3-ps3-2.png) |
+
+## Versions
+
+- **v1.0**, 2026-12-03: Windows, PS3, PS Vita.
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.0),
+  [notes](docs/RELEASE_NOTES_v1.0.md).
+
+## What it does
+
+- **Native screen sizes and widescreen:**
+  - The race runs at 1920x1080 on PS3, 960x544 on PS Vita and at the window's size on Windows.
+  - It keeps the Modern Patch's widescreen field of view and HUD.
+- **Graphics:**
+  - Every Modern Patch graphics option works, and all of them start at their highest.
+  - Fog, light shafts, sky and horizon, and tyre smoke are all drawn.
+  - 32-bit colour and textures up to 2048x2048.
+- **Controllers with analog steering and rumble:**
+  - The DUALSHOCK 3 on PS3 and the built-in controls on PS Vita.
+  - On Windows, any controller SDL knows, plus the keyboard.
+- **Network play:**
+  - LAN races between PCs, PS3s and PS Vitas, with nothing to set up.
+  - Online races through the [nfs3.xyz](https://nfs3.xyz) lobby with other players of this port.
+- **Saves:** settings, records, tournaments, replays and ghosts are kept apart from the game files.
+- **Player names:** typed with the system keyboard on the consoles.
+- **Releases:** works with the US, European and Classics PC discs (list in
+  [docs/FEATURES.md](docs/FEATURES.md)).
+
+Full list: [docs/FEATURES.md](docs/FEATURES.md).
+
+| | Windows | PlayStation 3 | PS Vita |
+|---|---|---|---|
+| Resolution | window size (any) | 1920x1080 | 960x544 |
+| Frame rate at the highest settings | full speed | about 43 fps (faster with a shorter View Distance) | about 30 fps |
+| Needs | Windows 10 or later, OpenGL 2.1 | homebrew-enabled firmware (CFW or HEN) | HENkaku/Ensō |
+
+## Install
+
+Each release file comes with a short guide:
+
+| Platform | File | Guide |
+|---|---|---|
+| Windows | `NFS3-v1.0-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.0-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.0-PSVita-nodata.vpk` | `README-PSVita.txt` |
+
+In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
+
+1. Make it either way:
+   - **From a PC installation:** install the game in full, then unpack `nfs3_modern_patch.7z` into the
+     game's folder, replacing files.
+   - **From the disc or a disc image:** run `import_disc.py`, which is in the Windows zip and in this
+     repository's `tools/`. It needs Python 3 and 7-Zip.
+     ```
+     python import_disc.py import "D:\images\nfs3.cue" --patch "C:\Downloads\nfs3_modern_patch.7z" --out "C:\NFS3"
+     ```
+     It writes the game folder to `C:\NFS3\<release name>\game`.
+2. Point the port at the folder:
+   - **Windows:** start `nfs3.exe "<game folder>"`, or let a launcher do it (below).
+   - **PS3:** copy `nfs3.exe`, `nfs3.ini`, `fedata` and `gamedata` from the game folder to
+     `/dev_hdd0/game/NFS300001/USRDIR/GAME/`.
+   - **PS Vita:** copy the same four to `ux0:data/NFS3/GAME/`.
+
+## Controls
+
+| Action | PS3 (Windows controller) | PS Vita |
+|---|---|---|
+| Steer | left stick or D-pad left/right | left stick or D-pad left/right |
+| Gas / brake | R2 / L2 (analog) | R / square |
+| Handbrake | cross (A) | rear touch, right half |
+| Shift up / down | triangle (Y) / square (X) | triangle / cross |
+| Camera | circle (B) | circle |
+| Horn / reset car | L1 / R1 | rear touch, left half / L |
+| Spike strip / lights | D-pad down / up | D-pad down / up |
+| Look behind | Select (Back) | Select |
+| Pause | Start | Start |
+
+The game's Controls menu can change all of these. On Windows the game's own keyboard controls work as
+well. Alt+Enter switches full screen.
+
+## Play through a launcher (Windows)
+
+- **[RecompLauncher](https://recomplauncher.com):** the release zip carries `recomplauncher.json`. The
+  launcher asks for your game folder (the one with `nfs3.exe`, `fedata` and `gamedata`) and starts the
+  port with it.
+- **[sp00nznet's recomp-launcher](https://github.com/sp00nznet/recomp-launcher):** `launcher/launcher.json`
+  and `launcher/setup.ps1` download the newest Windows release and point it at your game folder. To run
+  the setup by hand:
+  ```
+  powershell -NoProfile -ExecutionPolicy Bypass -File launcher\setup.ps1 -Game "C:\NFS3\game"
+  ```
+
+## Build it yourself
+
+[docs/BUILDING.md](docs/BUILDING.md) covers it: the recompiler, the Windows build and the PS3 and PS Vita
+packages, with or without the game data inside.
+
+## How it works
+
+- **Recompiler:** `tools/lifter` reads the Modern Patch's `nfs3.exe` and writes C, one function per x86
+  function.
+- **Generated code:** the C keeps every guest memory access byte-order neutral, so the same code runs on
+  the big-endian PS3.
+- **Runtime:** `src/runtime` stands in for the 207 Windows functions the game calls (files, threads,
+  timers, DirectInput, Winsock).
+- **Native modules:** `src/thrash` and `src/sound` replace the game's renderer driver and sound DLL.
+- **Platform layers:** `src/platform` holds the RSX (PS3), GXM (PS Vita) and OpenGL (Windows) renderers,
+  plus each system's audio and input.
+- **Hand-written routines:** a few hot game routines have native C versions in
+  `src/runtime/native.c`. The translated code is kept beside each one as the fallback.
+
+## Credits and licence
+
+- **Code:** this project's own code is under the [MIT licence](LICENSE).
+- **The game:** Need for Speed III: Hot Pursuit is © Electronic Arts. Its data and program are not
+  part of this project, and this project is unaffiliated with Electronic Arts.
+- **Modern Patch:** the Modern Patch is by VEG.
+- **Other components:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [NOTICE.md](NOTICE.md)
+  list them and what was used from them.
+
+By Onur BUYUKCAGLAR, with Anthropic Claude AI assistance.
+
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Play with RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="40"></picture></a>
+<a href="https://recompstore.com/dev/buyukcaglar"><img alt="RecompStore verified developer" src="https://recompstore.com/assets/press/verified-dark.svg" height="40"></a>

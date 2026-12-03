@@ -1,0 +1,20 @@
+# Made locally from the player's own copy: the game's data and the translated program. Never committed.
+/_work/
+/_references/
+/play/
+/.setup-tmp/
+/The Need for Speed III* (recomp).cmd
+/Need for Speed III* (recomp).cmd
+__pycache__/
+*.pyc
+*.exe
+*.dll
+*.elf
+*.self
+*.pkg
+*.vpk
+*.iso
+*.bin
+*.cue
+*.7z
+*.zip

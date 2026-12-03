@@ -1,0 +1,56 @@
+Need for Speed III: Hot Pursuit - native Windows port, v1.0
+https://github.com/Buyukcaglar/NFS3
+
+This program is made from a translation of the game's own program. It contains none of the game's
+data: you need your own copy of Need for Speed III: Hot Pursuit (a PC disc) and the free Modern Patch
+v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
+
+1. MAKE A GAME FOLDER (once)
+
+   The game folder is the game with the Modern Patch v1.6.1 applied: nfs3.exe, nfs3.ini, fedata and
+   gamedata. Make it either way:
+
+   - From an installed game: install it in full from your disc, then unpack nfs3_modern_patch.7z into
+     the game's folder, replacing files.
+   - From the disc or a disc image (.cue/.bin, .iso, or a .7z holding one), with Python 3 and 7-Zip
+     installed:
+       python import_disc.py import "D:\images\nfs3.cue" --patch "C:\Downloads\nfs3_modern_patch.7z" --out "C:\NFS3"
+     The game folder is then C:\NFS3\<release name>\game.
+
+2. START THE GAME
+
+   Start nfs3.exe with the game folder as its argument, for example with a shortcut whose target is:
+       "C:\Ports\NFS3\nfs3.exe" "C:\NFS3\usa-asia_en-es\game"
+   or let RecompLauncher (https://recomplauncher.com) do it: it reads recomplauncher.json and asks for
+   the game folder.
+
+   Alt+Enter switches full screen. The window can be resized; the race follows its size.
+
+3. CONTROLS
+
+   The game's own keyboard controls, and the first game controller found:
+     left stick  steer            RT / LT   gas / brake
+     A  handbrake   B  camera     Y / X     shift up / down
+     LB  horn       RB  reset car D-pad down / up   spike strip / lights
+     Back  look behind            Start     pause
+   The game's Controls menu changes them. Controllers rumble with the game's force feedback.
+
+4. SAVES AND LOG
+
+   Settings, records, tournaments, replays and ghosts are kept in the USER folder beside nfs3.exe,
+   with the log (nfs3.log). The game folder is never written to.
+
+5. NETWORK PLAY
+
+   Pick IPX in the game's network menu. Every PC, PS3 and PS Vita running this port on your network
+   finds the others' games (UDP ports 21800-21815). The same screen also joins this port's room in the
+   nfs3.xyz lobby, where you can race other players of this port online. USER\online.txt changes it:
+   online=0 for LAN only, name=, room=, password=.
+
+NEEDS: Windows 10 or later (64-bit), a graphics card with OpenGL 2.1.
+
+Need for Speed III: Hot Pursuit is (c) Electronic Arts. This project is unaffiliated with Electronic
+Arts. The Modern Patch is by VEG. This project's code is under the MIT licence (LICENSE.txt); the
+libraries it uses are listed in THIRD_PARTY_NOTICES.md and LICENSES\.
+
+By Onur BUYUKCAGLAR, with Anthropic Claude AI assistance.

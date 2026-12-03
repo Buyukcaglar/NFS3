@@ -1,0 +1,15 @@
+/* PS3 renderer (gfx_ps3.c): texture stage, specular and fog as in the OpenGL reference (gfx_gl.c).
+   Inputs are float2 varyings (see gfx_vp.cg). op = weights of modulate (1, 2 or 4 for the 2x / 4x
+   modes), decal and add; untextured draws bind a white texture with modulate. Alpha test is the RSX's
+   fixed-function test. */
+float4 main(float2 uv : TEXCOORD0, float2 rg : TEXCOORD1, float2 ba : TEXCOORD2, float2 srg : TEXCOORD3,
+            float2 sbf : TEXCOORD4, float2 op : TEXCOORD5, float2 opz : TEXCOORD6, float2 fogrg : TEXCOORD7,
+            uniform sampler2D tex : TEXUNIT0) : COLOR
+{
+    float4 t = tex2D(tex, uv);
+    float3 col = float3(rg, ba.x);
+    float3 rgb = op.x * (t.rgb * col) + op.y * t.rgb + opz.x * (t.rgb + col);
+    float a = t.a * lerp(ba.y, 1.0, op.y);
+    rgb = lerp(float3(fogrg, opz.y), rgb + float3(srg, sbf.x), sbf.y);
+    return saturate(float4(rgb, a));
+}
