@@ -52,6 +52,11 @@ Everything here applies to every platform unless a platform is named.
 - **Windows:**
   - the keyboard (the game's own keys);
   - the first game controller SDL finds, with the same layout as the PS3 and with rumble.
+- **Split screen (after v1.0):** the game's Two Players mode (Single Race, Hot Pursuit, Knockout,
+  Tournament), one view above the other.
+  - PS3: a second DUALSHOCK 3 drives player 2 (bottom view); player 1 keeps the first. The second
+    controller can be connected any time.
+  - Windows: two game controllers, connected when the game starts; or the keyboard for one player.
 - **Remapping:** the game's Controls menu can change every button.
 - **Player names:**
   - PS3 and PS Vita: typed with the system's on-screen keyboard.

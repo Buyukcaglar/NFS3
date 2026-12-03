@@ -56,6 +56,7 @@ static const Guid G_ConstantForce = {0x13541C20, 0x8E33, 0x11D0, {FX}};
 static const Guid G_RampForce = {0x13541C21, 0x8E33, 0x11D0, {FX}};
 /* the pad's own instance and product GUIDs */
 static const Guid G_PadInstance = {0x4E465333, 0x5053, 0x3301, {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}};
+static const Guid G_PadInstance2 = {0x4E465333, 0x5053, 0x3301, {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02}};   /* player 2's pad */
 static const Guid G_PadProduct = {0x4E465333, 0x5053, 0x3302, {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02}};
 
 static void put_guid(uint32_t a, const Guid *g) {
@@ -174,6 +175,7 @@ typedef struct Dev {
     uint32_t last[N_PAD_OBJS];          /* last reported value per pad object */
     int have_last;
     uint32_t ffgain;
+    int pad;                            /* pads: 0 the first, 1 the second (player 2 in split screen) */
 } Dev;
 
 #define MAX_DEVS 8
@@ -181,7 +183,8 @@ static Dev g_devs[MAX_DEVS];
 static int g_ndevs;
 static uint32_t g_vt_di, g_vt_dev, g_vt_eff;
 static uint8_t g_keys[256];
-static InputPad g_pad;
+static InputPad g_pads[2];
+#define g_pad g_pads[0]
 
 static Dev *dev_of(uint32_t this_) {
     uint32_t i = LD32(this_ + 4);
@@ -193,13 +196,14 @@ static int32_t axis_value(Dev *d, int a) {
     /* raw -1..1 (sticks) or 0..1 (triggers) -> deadzone/saturation -> property range */
     float v, mag, dz, sat, lo = (float)d->rmin[a], hi = (float)d->rmax[a];
     int trigger = a == 2 || a == 5;
+    const InputPad *p = &g_pads[d->pad];
     switch (a) {
-    case 0: v = g_pad.lx / 32768.0f; break;
-    case 1: v = (g_pad.l2 - g_pad.r2) / 255.0f; break;   /* pedals: R2 pushes up (gas), L2 down (brake) */
-    case 2: v = g_pad.l2 / 255.0f; break;
-    case 3: v = g_pad.rx / 32768.0f; break;
-    case 4: v = g_pad.ry / 32768.0f; break;
-    default: v = g_pad.r2 / 255.0f; break;
+    case 0: v = p->lx / 32768.0f; break;
+    case 1: v = (p->l2 - p->r2) / 255.0f; break;   /* pedals: R2 pushes up (gas), L2 down (brake) */
+    case 2: v = p->l2 / 255.0f; break;
+    case 3: v = p->rx / 32768.0f; break;
+    case 4: v = p->ry / 32768.0f; break;
+    default: v = p->r2 / 255.0f; break;
     }
     if (!trigger) {
         mag = v < 0 ? -v : v;
@@ -213,8 +217,8 @@ static int32_t axis_value(Dev *d, int a) {
     return (int32_t)(lo + v * (hi - lo) + 0.5f);
 }
 
-static uint32_t pov_value(void) {
-    uint32_t b = g_pad.buttons;
+static uint32_t pov_value(const Dev *d) {
+    uint32_t b = g_pads[d->pad].buttons;
     int up = (b >> PAD_UP) & 1, dn = (b >> PAD_DOWN) & 1, lf = (b >> PAD_LEFT) & 1, rt = (b >> PAD_RIGHT) & 1;
     if (up && rt) return 4500;
     if (rt && dn) return 13500;
@@ -233,8 +237,8 @@ static uint32_t obj_value(Dev *d, int i) {
     switch (o.kind) {
     case O_KEY: return g_keys[i] ? 0x80 : 0;
     case O_AXIS: return (uint32_t)axis_value(d, o.index);
-    case O_POV: return pov_value();
-    default: return ((g_pad.buttons >> o.index) & 1) ? 0x80 : 0;
+    case O_POV: return pov_value(d);
+    default: return ((g_pads[d->pad].buttons >> o.index) & 1) ? 0x80 : 0;
     }
 }
 
@@ -314,6 +318,7 @@ static void osk_tick(void) {
         opened = plat_ticks_ms();
         return;
     }
+    if (!active) { input_osk_close(); phase = 0; return; }   /* the field closed first (e.g. a key) */
     if (plat_ticks_ms() - opened < 500) return;
     if ((r = input_osk_poll(text, sizeof text)) == 0) return;
     phase = 2;
@@ -334,6 +339,13 @@ static void sample(void) {
     static int select_was;
     int sel;
     input_poll(g_keys, &g_pad);
+    {   /* player 2's pad: read while the game has its joystick in use, which also takes that pad
+         * out of player 1's */
+        int split = 0;
+        for (i = 0; i < g_ndevs; i++) if (g_devs[i].kind == DEV_PAD && g_devs[i].pad == 1 && g_devs[i].acquired) split = 1;
+        input_split(split);
+        if (split) input_poll_pad2(&g_pads[1]); else memset(&g_pads[1], 0, sizeof g_pads[1]);
+    }
     /* in a race Select holds the keyboard's B: look behind, which the game binds to the keyboard */
     sel = rt_race_display && ((g_pad.buttons >> PAD_SELECT) & 1);
     if (sel) g_keys[0x30] = 1;
@@ -368,11 +380,13 @@ typedef struct Effect {
     uint32_t start, duration_ms, iterations, gain;
     float magnitude;                    /* 0..1 */
     uint32_t period_us;
+    int pad;                            /* the pad of the device that made it */
 } Effect;
 #define MAX_EFFECTS 64
 static Effect g_eff[MAX_EFFECTS];
 static float g_large, g_small;          /* last sent to the pad */
 static float g_game_large, g_game_small;   /* the game's own effects */
+static float g_large2, g_small2;        /* the second pad: the game's effects, as sent */
 static float g_fx_large, g_fx_small;    /* the port's effects from the race (rumble_state) */
 
 /* USER/port.txt rumble = off | low | high: off sends nothing, low halves everything and keeps only
@@ -474,23 +488,29 @@ static void rumble_state(void) {
 }
 
 static void update_rumble(void) {
-    float large = 0, small = 0, gain = 1.0f;
+    float large[2] = {0, 0}, small[2] = {0, 0}, gain[2] = {1.0f, 1.0f};
     uint32_t now = plat_ticks_ms();
     int i;
-    for (i = 0; i < g_ndevs; i++) if (g_devs[i].kind == DEV_PAD) gain = g_devs[i].ffgain / 10000.0f;
+    for (i = 0; i < g_ndevs; i++) if (g_devs[i].kind == DEV_PAD) gain[g_devs[i].pad] = g_devs[i].ffgain / 10000.0f;
     for (i = 0; i < MAX_EFFECTS; i++) {
         Effect *e = &g_eff[i];
         float m;
         if (!e->used || !e->playing) continue;
         if (e->duration_ms != 0xFFFFFFFFu && e->iterations != 0xFFFFFFFFu &&
             now - e->start >= e->duration_ms * (e->iterations ? e->iterations : 1)) { e->playing = 0; continue; }
-        m = e->magnitude * (e->gain / 10000.0f) * gain;
-        if (e->kind == 2 && e->period_us && e->period_us < 60000) small += m;   /* fast buzz: small motor */
-        else if (e->kind <= 2) large += m;
+        m = e->magnitude * (e->gain / 10000.0f) * gain[e->pad];
+        if (e->kind == 2 && e->period_us && e->period_us < 60000) small[e->pad] += m;   /* fast buzz: small motor */
+        else if (e->kind <= 2) large[e->pad] += m;
     }
-    g_game_large = large > 1 ? 1 : large;
-    g_game_small = small > 1 ? 1 : small;
+    g_game_large = large[0] > 1 ? 1 : large[0];
+    g_game_small = small[0] > 1 ? 1 : small[0];
     rumble_out();
+    {   /* player 2: the game's effects at the chosen strength */
+        int lv = rumble_level();
+        float k = lv == 2 ? 1.0f : lv == 1 ? 0.5f : 0.0f;
+        float l2 = (large[1] > 1 ? 1 : large[1]) * k, s2 = (small[1] > 1 ? 1 : small[1]) * k;
+        if (l2 != g_large2 || s2 != g_small2) { g_large2 = l2; g_small2 = s2; input_rumble2(l2, s2); }
+    }
 }
 
 static void read_effect(Effect *e, uint32_t p, uint32_t flags) {
@@ -760,7 +780,7 @@ API(dev_GetObjectInfo) {
     fill_objinst(d, ARG(1), o);
     RET(4, DI_OK);
 }
-static void fill_devinst(int kind, uint32_t p) {
+static void fill_devinst(int kind, uint32_t p, int pad) {
     /* DIDEVICEINSTANCEA: dwSize, guidInstance, guidProduct, dwDevType, tszInstanceName[260],
      * tszProductName[260], guidFFDriver, wUsagePage, wUsage */
     uint32_t size = LD32(p);
@@ -774,13 +794,13 @@ static void fill_devinst(int kind, uint32_t p) {
         ST32(p + 36, 0x112);
         put_str(p + 40, "Mouse", 260); put_str(p + 300, "Mouse", 260);
     } else {
-        put_guid(p + 4, &G_PadInstance); put_guid(p + 20, &G_PadProduct);
+        put_guid(p + 4, pad ? &G_PadInstance2 : &G_PadInstance); put_guid(p + 20, &G_PadProduct);
         ST32(p + 36, 0x10404);
-        put_str(p + 40, "Controller", 260); put_str(p + 300, "Controller", 260);
+        put_str(p + 40, pad ? "Controller 2" : "Controller", 260); put_str(p + 300, "Controller", 260);
         if (size >= 576) put_guid(p + 560, &G_PadProduct);
     }
 }
-API(dev_GetDeviceInfo) { Dev *d = dev_of(ARG(0)); if (!d) RET(2, DIERR_INVALIDPARAM); fill_devinst(d->kind, ARG(1)); RET(2, DI_OK); }
+API(dev_GetDeviceInfo) { Dev *d = dev_of(ARG(0)); if (!d) RET(2, DIERR_INVALIDPARAM); fill_devinst(d->kind, ARG(1), d->pad); RET(2, DI_OK); }
 API(dev_RunControlPanel) { RET(3, DI_OK); }
 API(dev_Initialize) { RET(4, DI_OK); }
 API(dev_CreateEffect) {
@@ -799,6 +819,7 @@ API(dev_CreateEffect) {
     g = galloc(16);
     ST32(g, g_vt_eff); ST32(g + 4, (uint32_t)i + 1);
     g_eff[i].guest = g;
+    g_eff[i].pad = d->pad;
     read_effect(&g_eff[i], params, 0xFFFFFFFFu & ~0x20000000u);
     if (out) ST32(out, g);
     rt_log("dinput: CreateEffect(kind %d, magnitude %.2f, period %u us)", g_eff[i].kind, g_eff[i].magnitude, g_eff[i].period_us);
@@ -847,9 +868,10 @@ API(di_AddRef) { RET(1, 2); }
 API(di_Release) { RET(1, 1); }
 API(di_CreateDevice) {
     uint32_t guid = ARG(1), out = ARG(2), g;
-    int kind;
+    int kind, pad = 0;
     Dev *d;
-    if (is_guid(guid, &G_SysKeyboard)) kind = DEV_KEYBOARD;
+    if (is_guid(guid, &G_PadInstance2)) { kind = DEV_PAD; pad = 1; }
+    else if (is_guid(guid, &G_SysKeyboard)) kind = DEV_KEYBOARD;
     else if (is_guid(guid, &G_SysMouse)) kind = DEV_MOUSE;
     else if (is_guid(guid, &G_PadInstance) || is_guid(guid, &G_Joystick)) kind = DEV_PAD;
     else {
@@ -860,6 +882,7 @@ API(di_CreateDevice) {
     d = &g_devs[g_ndevs++];
     memset(d, 0, sizeof *d);
     d->kind = kind;
+    d->pad = pad;
     d->refs = 1;
     d->ffgain = 10000;
     {
@@ -870,7 +893,7 @@ API(di_CreateDevice) {
     ST32(g, g_vt_dev); ST32(g + 4, (uint32_t)g_ndevs);
     d->guest = g;
     ST32(out, g);
-    API_TRACE("dinput: CreateDevice(%s) -> %08x", kind == DEV_PAD ? "pad" : kind == DEV_MOUSE ? "mouse" : "keyboard", g);
+    API_TRACE("dinput: CreateDevice(%s) -> %08x", kind == DEV_PAD ? (pad ? "pad 2" : "pad") : kind == DEV_MOUSE ? "mouse" : "keyboard", g);
     RET(4, DI_OK);
 }
 API(di_EnumDevices) {
@@ -880,18 +903,23 @@ API(di_EnumDevices) {
     input_poll(keys, &pad);
     rt_log("dinput: EnumDevices(type %u, flags %x), pad %s", type, flags, pad.connected ? "connected" : "absent");
     if ((type == 0 || type == 3) && !(flags & 0x100)) {
-        ST32(inst, 580); fill_devinst(DEV_KEYBOARD, inst);
+        ST32(inst, 580); fill_devinst(DEV_KEYBOARD, inst, 0);
         rt_call(c, cb, 2, inst, ref);
         if (!EAX) { gfree(inst); RET(5, DI_OK); }
     }
     if ((type == 0 || type == 2) && !(flags & 0x100)) {
-        ST32(inst, 580); fill_devinst(DEV_MOUSE, inst);
+        ST32(inst, 580); fill_devinst(DEV_MOUSE, inst, 0);
         rt_call(c, cb, 2, inst, ref);
         if (!EAX) { gfree(inst); RET(5, DI_OK); }
     }
     if ((type == 0 || type == 4) && (pad.connected || !(flags & 1))) {
-        ST32(inst, 580); fill_devinst(DEV_PAD, inst);
+        ST32(inst, 580); fill_devinst(DEV_PAD, inst, 0);
         rt_call(c, cb, 2, inst, ref);
+        if (EAX && input_pads() >= 2) {  /* player 2's pad (split screen) */
+            rt_log("dinput: offering a second pad for player 2");
+            ST32(inst, 580); fill_devinst(DEV_PAD, inst, 1);
+            rt_call(c, cb, 2, inst, ref);
+        }
     }
     gfree(inst);
     RET(5, DI_OK);

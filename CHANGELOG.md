@@ -8,6 +8,9 @@
   trilinear filtering on every platform, anisotropic filtering on Windows (16x) and PS3 (4x).
 - **Anti-aliasing:** 4x on Windows by default; 2x or 4x on PS3 and 4x on PS Vita as options (off by
   default there, since it costs frame rate).
+- **Split screen on PS3:** the game's Two Players mode with a second DUALSHOCK 3 for player 2 (also
+  two controllers on Windows).
+- **On-screen keyboard:** closes by itself when the game's name field closes first.
 - **Rumble:** strength option (`rumble = off`, `low` or `high`), and new effects from the race itself:
   impacts and hard landings, tyre slip, and jolts off the road.
 

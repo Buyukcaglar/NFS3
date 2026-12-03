@@ -6,6 +6,8 @@
  * 0x201 right, 0x202 up, 0x203 down; 0x204 L2 and 0x205 R2 fully pressed; 0x206 the test autopilot
  * (autopilot.h: steers along the road, gas and brake, while a race runs). A script using them makes
  * a pad present from the start (also on a PC without one), so the game sees its joystick.
+ * Codes from 0x300 work a second pad the same way (0x300 + PAD_*; 0x400-0x405 its stick and
+ * triggers), which also makes the game see two joysticks (split screen tests).
  * Not thread-safe: the caller serialises (the PC layer holds its mutex). */
 #ifndef KEYQ_H
 #define KEYQ_H
@@ -21,5 +23,7 @@ int keyq_msg(uint8_t *dik, int *down);          /* next transition for window me
 void keyq_script(const char *spec);             /* replace the key script (NULL or "" = none) */
 void keyq_script_run(uint32_t now_ms);          /* apply the script's transitions that are due */
 void keyq_pad(InputPad *pad);                   /* overlay the script's pad presses (if it has any) */
+void keyq_pad2(InputPad *pad);                  /* the same for the second pad */
+int keyq_pad2_used(void);                       /* the script works a second pad */
 
 #endif

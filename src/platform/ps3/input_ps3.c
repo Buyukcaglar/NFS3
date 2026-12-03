@@ -1,6 +1,8 @@
 /* PS3 input: every connected controller, merged (so the pad works whatever slot it is in, e.g.
  * slot 2 when a webMAN virtual pad holds slot 1), with pressure-sensitive L2/R2 as analog triggers,
- * and its two rumble motors (DualShock 3) for the game's force feedback. No keyboard, apart from
+ * and its two rumble motors (DualShock 3) for the game's force feedback. Split screen: the second
+ * connected controller is player 2's (input_poll_pad2); while the game uses player 2's joystick it
+ * is left out of the merge. No keyboard, apart from
  * the test key script: USER/keys.txt, read once at start-up and removed (keyq.h; times count from
  * the first poll). */
 #include <io/pad.h>
@@ -25,6 +27,7 @@ static int g_init;
 static u8 g_seen[MAX_PADS], g_pressure[MAX_PADS];
 static InputPad g_pad[MAX_PADS];       /* last state of each slot (a read with len 0 means no change) */
 static int g_npads;
+static int g_split;                      /* the second pad is player 2's alone */
 static volatile int osk_state;           /* on-screen keyboard: 0 idle, 1 open, 2 entered, 3 cancelled */
 
 static void ensure_init(void) {
@@ -53,6 +56,13 @@ static void ensure_init(void) {
         sysLv2FsUnlink(KEYS_FILE);       /* newlib unlink() does nothing here */
         keyq_script(spec);
     }
+}
+
+/* the slot of the second connected controller, -1 when there is none */
+static int second_slot(void) {
+    int i, n = 0;
+    for (i = 0; i < MAX_PADS; i++) if (g_pad[i].connected && ++n == 2) return i;
+    return -1;
 }
 
 static int16_t stick(unsigned v) {
@@ -98,10 +108,11 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
     }
     {   /* merge: buttons of every pad, triggers at the highest, each stick from the pad that moves it most */
         InputPad m;
+        int skip = g_split ? second_slot() : -1;
         memset(&m, 0, sizeof m);
         for (i = 0; i < MAX_PADS; i++) {
             const InputPad *q = &g_pad[i];
-            if (!q->connected) continue;
+            if (!q->connected || i == skip) continue;
             m.connected = 1;
             m.buttons |= q->buttons;
             if (q->l2 > m.l2) m.l2 = q->l2;
@@ -149,7 +160,33 @@ void input_rumble(float large, float small) {
     memset(&a, 0, sizeof a);
     a.large_motor = (u8)(large <= 0 ? 0 : large >= 1 ? 255 : 30 + large * 225);   /* below ~30 the motor does not turn */
     a.small_motor = small > 0.25f ? 1 : 0;   /* the small motor is on/off only */
-    for (i = 0; i < MAX_PADS; i++) if (g_seen[i]) ioPadSetActDirect((u32)i, &a);   /* every pad (a virtual one ignores it) */
+    {
+        int skip = g_split ? second_slot() : -1;
+        for (i = 0; i < MAX_PADS; i++) if (g_seen[i] && i != skip) ioPadSetActDirect((u32)i, &a);   /* every pad (a virtual one ignores it) */
+    }
+}
+
+int input_pads(void) { return 2; }      /* player 2's pad is usually connected later */
+
+void input_poll_pad2(InputPad *pad) {
+    int s = second_slot();
+    if (s >= 0) *pad = g_pad[s]; else memset(pad, 0, sizeof *pad);
+    keyq_pad2(pad);
+}
+
+void input_split(int on) {
+    if (on != g_split) rt_log("input: split screen %s", on ? "on: the second pad is player 2's" : "off");
+    g_split = on;
+}
+
+void input_rumble2(float large, float small) {
+    padActParam a;
+    int s = second_slot();
+    if (s < 0 || !g_split) return;
+    memset(&a, 0, sizeof a);
+    a.large_motor = (u8)(large <= 0 ? 0 : large >= 1 ? 255 : 30 + large * 225);
+    a.small_motor = small > 0.25f ? 1 : 0;
+    ioPadSetActDirect((u32)s, &a);
 }
 
 /* ---- on-screen keyboard (system OSK) ---------------------------------------------------
@@ -208,6 +245,12 @@ void input_osk_event(u64 status) {
         sysMemContainerDestroy(osk_mem);
         osk_state = osk_ret.res == OSK_OK ? 2 : 3;
     }
+}
+
+void input_osk_close(void) {
+    if (osk_state != 1) return;
+    rt_log("osk: closed (the text field went away)");
+    oskAbort();                         /* the sysutil events then unload it (input_osk_event) */
 }
 
 int input_osk_poll(char *out, int size) {

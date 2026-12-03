@@ -16,6 +16,8 @@ static Step g_script[512];
 static int g_nscript, g_next;
 static int g_pad_used;                  /* the script works the pad */
 static uint32_t g_pad_buttons, g_pad_axes;   /* held buttons (1 << PAD_*), held axis codes (1 << (code - 0x200)) */
+static int g_pad2_used;                 /* the script works a second pad (codes 0x300-0x405) */
+static uint32_t g_pad2_buttons, g_pad2_axes;
 
 static void push(Queue *q, uint8_t dik, int down) {
     if (q->len == 256) return;
@@ -58,7 +60,8 @@ void keyq_script(const char *e) {
         if (*end != ':') break;
         k = (unsigned)strtoul(end + 1, &end, 16);
         if (*end == '+') hold = strtod(end + 1, &end);
-        if (k >= 0x100) g_pad_used = 1;
+        if (k >= 0x300) g_pad2_used = 1;
+        else if (k >= 0x100) g_pad_used = 1;
         g_script[g_nscript].at = (uint32_t)(t * 1000); g_script[g_nscript].dik = (uint16_t)k; g_script[g_nscript++].down = 1;
         g_script[g_nscript].at = (uint32_t)((t + hold) * 1000); g_script[g_nscript].dik = (uint16_t)k; g_script[g_nscript++].down = 0;
         if (*end != ',') break;
@@ -71,7 +74,11 @@ void keyq_script(const char *e) {
 void keyq_script_run(uint32_t now) {
     while (g_next < g_nscript && now >= g_script[g_next].at) {
         unsigned k = g_script[g_next].dik;
-        if (k >= 0x200 && k < 0x207) {
+        if (k >= 0x400 && k < 0x406) {
+            if (g_script[g_next].down) g_pad2_axes |= 1u << (k - 0x400); else g_pad2_axes &= ~(1u << (k - 0x400));
+        } else if (k >= 0x300 && k < 0x300 + PAD_COUNT) {
+            if (g_script[g_next].down) g_pad2_buttons |= 1u << (k - 0x300); else g_pad2_buttons &= ~(1u << (k - 0x300));
+        } else if (k >= 0x200 && k < 0x207) {
             if (g_script[g_next].down) g_pad_axes |= 1u << (k - 0x200); else g_pad_axes &= ~(1u << (k - 0x200));
         } else if (k >= 0x100 && k < 0x100 + PAD_COUNT) {
             if (g_script[g_next].down) g_pad_buttons |= 1u << (k - 0x100); else g_pad_buttons &= ~(1u << (k - 0x100));
@@ -80,6 +87,19 @@ void keyq_script_run(uint32_t now) {
         rt_log("input: script key %02x %s at %.1f s", (unsigned)g_script[g_next].dik, g_script[g_next].down ? "down" : "up", now / 1000.0);
         g_next++;
     }
+}
+
+int keyq_pad2_used(void) { return g_pad2_used; }
+void keyq_pad2(InputPad *pad) {
+    if (!g_pad2_used) return;
+    pad->connected = 1;
+    pad->buttons |= g_pad2_buttons;
+    if (g_pad2_axes & 1u) pad->lx = -32768;
+    if (g_pad2_axes & 2u) pad->lx = 32767;
+    if (g_pad2_axes & 4u) pad->ly = -32768;
+    if (g_pad2_axes & 8u) pad->ly = 32767;
+    if (g_pad2_axes & 16u) { pad->l2 = 255; pad->buttons |= 1u << PAD_L2; }
+    if (g_pad2_axes & 32u) { pad->r2 = 255; pad->buttons |= 1u << PAD_R2; }
 }
 
 void keyq_pad(InputPad *pad) {

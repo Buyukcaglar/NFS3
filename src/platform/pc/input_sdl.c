@@ -1,4 +1,5 @@
-/* PC reference build input: SDL keyboard and the first SDL game controller.
+/* PC reference build input: SDL keyboard and the first two SDL game controllers (the second for
+ * player 2 in split screen).
  * Events arrive on the render thread (gfx_gl.c owns the window); the game reads the state from
  * its own threads, so everything here is under one mutex. */
 #include <SDL2/SDL.h>
@@ -11,7 +12,7 @@
 #include "rt.h"
 
 static SDL_mutex *g_m;
-static SDL_GameController *g_pad;
+static SDL_GameController *g_pad, *g_pad2;
 static int g_script_loaded;
 
 /* the test key script, NFS3_KEYS (keyq.h); times count from SDL_Init */
@@ -71,17 +72,24 @@ void input_sdl_event(const SDL_Event *e) {
         uint8_t d = dik_of(e->key.keysym.scancode);
         int down = e->type == SDL_KEYDOWN;
         if (d && !e->key.repeat) keyq_set(d, down);
-    } else if (e->type == SDL_CONTROLLERDEVICEADDED && !g_pad) {
-        g_pad = SDL_GameControllerOpen(e->cdevice.which);
-    } else if (e->type == SDL_CONTROLLERDEVICEREMOVED && g_pad &&
-               e->cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pad))) {
-        SDL_GameControllerClose(g_pad);
-        g_pad = NULL;
+    } else if (e->type == SDL_CONTROLLERDEVICEADDED && (!g_pad || !g_pad2)) {
+        SDL_GameController *p = SDL_GameControllerOpen(e->cdevice.which);
+        if (p == g_pad || p == g_pad2) ;   /* already open */
+        else if (!g_pad) g_pad = p;
+        else g_pad2 = p;
+    } else if (e->type == SDL_CONTROLLERDEVICEREMOVED) {
+        if (g_pad && e->cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pad))) {
+            SDL_GameControllerClose(g_pad);
+            g_pad = g_pad2; g_pad2 = NULL;
+        } else if (g_pad2 && e->cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pad2))) {
+            SDL_GameControllerClose(g_pad2);
+            g_pad2 = NULL;
+        }
     }
     SDL_UnlockMutex(g_m);
 }
 
-void input_poll(uint8_t keys[256], InputPad *pad) {
+static void read_pad(SDL_GameController *gc, InputPad *pad) {   /* under g_m */
     static const SDL_GameControllerButton b[PAD_COUNT] = {
         SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
         SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDL_CONTROLLER_BUTTON_INVALID,
@@ -90,24 +98,53 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
         SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
     };
     int i;
+    memset(pad, 0, sizeof *pad);
+    if (!gc) return;
+    pad->connected = 1;
+    pad->lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+    pad->ly = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+    pad->rx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX);
+    pad->ry = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY);
+    pad->l2 = (uint8_t)(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
+    pad->r2 = (uint8_t)(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
+    for (i = 0; i < PAD_COUNT; i++)
+        if (b[i] != SDL_CONTROLLER_BUTTON_INVALID && SDL_GameControllerGetButton(gc, b[i])) pad->buttons |= 1u << i;
+    if (pad->l2 > 64) pad->buttons |= 1u << PAD_L2;
+    if (pad->r2 > 64) pad->buttons |= 1u << PAD_R2;
+}
+
+void input_poll(uint8_t keys[256], InputPad *pad) {
     SDL_LockMutex(g_m);
     script_run();
     keyq_state(keys);
-    memset(pad, 0, sizeof *pad);
-    if (g_pad) {
-        pad->connected = 1;
-        pad->lx = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX);
-        pad->ly = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY);
-        pad->rx = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTX);
-        pad->ry = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTY);
-        pad->l2 = (uint8_t)(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
-        pad->r2 = (uint8_t)(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
-        for (i = 0; i < PAD_COUNT; i++)
-            if (b[i] != SDL_CONTROLLER_BUTTON_INVALID && SDL_GameControllerGetButton(g_pad, b[i])) pad->buttons |= 1u << i;
-        if (pad->l2 > 64) pad->buttons |= 1u << PAD_L2;
-        if (pad->r2 > 64) pad->buttons |= 1u << PAD_R2;
-    }
+    read_pad(g_pad, pad);
     keyq_pad(pad);
+    SDL_UnlockMutex(g_m);
+}
+
+/* Two joysticks when a second controller is connected when the game looks (SDL reports the ones
+ * present at start-up right away), or when the key script works a second pad. */
+int input_pads(void) {
+    int n;
+    SDL_LockMutex(g_m);
+    script_run();
+    n = g_pad2 || keyq_pad2_used() || SDL_NumJoysticks() >= 2 ? 2 : 1;
+    SDL_UnlockMutex(g_m);
+    return n;
+}
+
+void input_poll_pad2(InputPad *pad) {
+    SDL_LockMutex(g_m);
+    read_pad(g_pad2, pad);
+    keyq_pad2(pad);
+    SDL_UnlockMutex(g_m);
+}
+
+void input_split(int on) { (void)on; }   /* each controller is one player's here */
+
+void input_rumble2(float large, float small) {
+    SDL_LockMutex(g_m);
+    if (g_pad2) SDL_GameControllerRumble(g_pad2, (Uint16)(large * 65535.0f), (Uint16)(small * 65535.0f), 0xFFFF);
     SDL_UnlockMutex(g_m);
 }
 
@@ -145,6 +182,7 @@ int input_osk_open(const char *title, const char *text, int maxlen) {
     osk_open = 1;
     return 0;
 }
+void input_osk_close(void) { osk_open = 0; }
 int input_osk_poll(char *out, int size) {
     const char *t = getenv("NFS3_OSK");
     if (!osk_open || !t) return -1;

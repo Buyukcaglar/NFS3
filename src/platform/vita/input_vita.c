@@ -170,6 +170,13 @@ int input_osk_open(const char *title, const char *text, int maxlen) {
     return 0;
 }
 
+void input_osk_close(void) {
+    if (!osk_state) return;
+    rt_log("osk: closed (the text field went away)");
+    sceImeDialogTerm();
+    osk_state = 0;
+}
+
 int input_osk_poll(char *out, int size) {
     SceImeDialogResult res;
     int i, k = 0, ok;
@@ -187,3 +194,9 @@ int input_osk_poll(char *out, int size) {
     rt_log("osk: entered \"%s\"", out);
     return 1;
 }
+
+/* split screen is a PS3 extra: the Vita offers one pad */
+int input_pads(void) { return 1; }
+void input_poll_pad2(InputPad *pad) { memset(pad, 0, sizeof *pad); }
+void input_split(int on) { (void)on; }
+void input_rumble2(float large, float small) { (void)large; (void)small; }

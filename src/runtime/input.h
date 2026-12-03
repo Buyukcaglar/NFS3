@@ -27,11 +27,24 @@ int input_key_event(uint8_t *dik, int *down);
 int input_key_msg(uint8_t *dik, int *down);
 /* Rumble, 0..1 each: large (low frequency) and small (high frequency) motor. */
 void input_rumble(float large, float small);
+/* Split screen (the game's Two Players mode): a second pad for player 2.
+ * input_pads: how many pads to offer the game as joysticks, asked when it enumerates them (once, at
+ * start-up): 2 where a second pad can take part (PS3 always: pads connect later), else 1.
+ * input_poll_pad2: the second pad. While input_split(1) is on (the game has player 2's joystick in
+ * use) that pad belongs to player 2 alone; otherwise every pad also drives input_poll's pad.
+ * input_rumble2: the second pad's motors. */
+int input_pads(void);
+void input_poll_pad2(InputPad *pad);
+void input_split(int on);
+void input_rumble2(float large, float small);
 /* The system's on-screen keyboard (PS3 OSK, Vita IME dialog), for the game's text fields: open it
  * with a title and the current text (ASCII); then poll: 0 still open, 1 entered (ASCII text in out,
  * other characters dropped), -1 cancelled or not available. While it is open the pad reads as
  * released, so the game does not act on the keyboard's button presses. */
 int input_osk_open(const char *title, const char *text, int maxlen);
 int input_osk_poll(char *out, int size);
+/* close an open on-screen keyboard (the game's text field went away first); input_osk_poll then
+ * reports it finished */
+void input_osk_close(void);
 
 #endif
