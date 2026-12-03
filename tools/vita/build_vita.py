@@ -29,7 +29,7 @@ OUT = os.path.join(WORK, 'vita')
 TITLE = 'Need for Speed III: Hot Pursuit'
 SHORT_TITLE = TITLE                    # the name under the bubble: the full title (owner's request)
 TITLE_ID = 'NFS300001'
-APP_VER = '01.00'
+APP_VER = '01.10'
 
 MBEDTLS = os.path.join(ROOT, '_work', 'ext', 'mbedtls-3.6.8')   # tools/fetch_deps.py
 SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runtime/sched.c', 'src/runtime/win_kernel.c',

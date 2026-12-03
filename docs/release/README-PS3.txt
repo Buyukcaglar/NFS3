@@ -1,7 +1,7 @@
-Need for Speed III: Hot Pursuit - native PlayStation 3 port, v1.0
+Need for Speed III: Hot Pursuit - native PlayStation 3 port, v1.1
 https://github.com/Buyukcaglar/NFS3
 
-NFS3-v1.0-PS3-NFS300001-nodata.pkg is the program only. It is made from a translation of the game's
+NFS3-v1.1-PS3-NFS300001-nodata.pkg is the program only. It is made from a translation of the game's
 own program and contains none of the game's data: you need your own copy of Need for Speed III: Hot
 Pursuit (a PC disc) and the free Modern Patch v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 
@@ -39,6 +39,8 @@ example webMAN's, or a USB stick and a file manager).
    - Network play: IPX in the game's network menu finds every PC, PS3 and PS Vita running this port on
      your network; the same screen joins this port's room in the nfs3.xyz lobby for online races.
    - Quit to System returns to the XMB.
+   - Port options (anti-aliasing, filtering, rumble strength) are in USER/port.txt, explained inside.
+   - Split screen: Two Players in the game's menus, with a second controller for player 2.
 
 Need for Speed III: Hot Pursuit is (c) Electronic Arts. This project is unaffiliated with Electronic
 Arts. The Modern Patch is by VEG. This project's code is under the MIT licence; the package's

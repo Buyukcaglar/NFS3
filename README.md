@@ -16,6 +16,10 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.1**, 2026-12-03: anti-aliasing, mipmaps and anisotropic filtering, rumble strength and race
+  rumble, split screen on PS3, ad-hoc on PS Vita.
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.1),
+  [notes](docs/RELEASE_NOTES_v1.1.md).
 - **v1.0**, 2026-12-03: Windows, PS3, PS Vita.
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.0),
   [notes](docs/RELEASE_NOTES_v1.0.md).
@@ -54,9 +58,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.0-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.0-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.0-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.1-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.1-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 

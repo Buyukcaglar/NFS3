@@ -53,5 +53,5 @@
     "network-play",
     "static-recompilation"
   ],
-  "notes": "v1.0 is the first release (Windows, PS3, PS Vita): 1920x1080 on PS3 and 960x544 on PS Vita with the Modern Patch's widescreen view and all graphics options at their highest, DUALSHOCK 3 rumble, LAN play between all ports and online play through the nfs3.xyz lobby. Game folders from every US and European PC disc release work; the downloads contain no game data."
+  "notes": "v1.1 (2026-12-03) adds anti-aliasing, mipmaps and anisotropic filtering, a rumble strength option with rumble from the race, split screen on PS3 and ad-hoc play on PS Vita. v1.0 was the first release (Windows, PS3, PS Vita): 1920x1080 on PS3 and 960x544 on PS Vita with the Modern Patch's widescreen view and all graphics options at their highest, DUALSHOCK 3 rumble, LAN play between all ports and online play through the nfs3.xyz lobby. Game folders from every US and European PC disc release work; the downloads contain no game data."
 }

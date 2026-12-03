@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.0
+Need for Speed III: Hot Pursuit - native Windows port, v1.1
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -38,7 +38,8 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 4. SAVES AND LOG
 
    Settings, records, tournaments, replays and ghosts are kept in the USER folder beside nfs3.exe,
-   with the log (nfs3.log). The game folder is never written to.
+   with the log (nfs3.log). The game folder is never written to. USER\port.txt holds the port's own
+   options (anti-aliasing, filtering, rumble strength), explained inside.
 
 5. NETWORK PLAY
 

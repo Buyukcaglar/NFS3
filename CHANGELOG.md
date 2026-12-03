@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1: 2026-12-03
 
 - **Port options file** `USER/port.txt`, written with explanations on the first start (delete it to
   get the defaults back).

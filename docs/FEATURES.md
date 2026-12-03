@@ -1,4 +1,4 @@
-# Features (v1.0)
+# Features (v1.1)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -52,7 +52,7 @@ Everything here applies to every platform unless a platform is named.
 - **Windows:**
   - the keyboard (the game's own keys);
   - the first game controller SDL finds, with the same layout as the PS3 and with rumble.
-- **Split screen (after v1.0):** the game's Two Players mode (Single Race, Hot Pursuit, Knockout,
+- **Split screen:** the game's Two Players mode (Single Race, Hot Pursuit, Knockout,
   Tournament), one view above the other.
   - PS3: a second DUALSHOCK 3 drives player 2 (bottom view); player 1 keeps the first. The second
     controller can be connected any time.
@@ -62,7 +62,7 @@ Everything here applies to every platform unless a platform is named.
   - PS3 and PS Vita: typed with the system's on-screen keyboard.
   - Windows: typed with the keyboard.
 
-## Port options (after v1.0)
+## Port options
 
 `USER/port.txt` (in the save folder below) holds the port's own options; the game keeps its own in
 its menus. The file is written with explanations on the first start; delete it to get the defaults
@@ -95,7 +95,7 @@ jolts off the road. `low` halves the strength and keeps only the impacts.
   - Every PC, PS3 and PS Vita running this port on one network sees the others' games, with nothing to
     set up.
   - Packets travel as UDP on ports 21800-21815.
-- **Ad-hoc on PS Vita (after v1.0):** with no Wi-Fi access point connected (or `adhoc = on` in
+- **Ad-hoc on PS Vita:** with no Wi-Fi access point connected (or `adhoc = on` in
   `USER/port.txt`), the IPX mode runs over the Vita's wireless ad-hoc instead, so nearby PS Vitas
   race each other with no router. Ad-hoc Vitas see only each other, not the LAN or the lobby. Not yet
   tried on hardware.

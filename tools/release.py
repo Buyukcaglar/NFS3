@@ -115,7 +115,7 @@ def vita(ver, out, build):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--version', default='1.0')
+    ap.add_argument('--version', default='1.1')
     ap.add_argument('--no-build', action='store_true', help='package the builds that are there')
     a = ap.parse_args()
     out = os.path.join(WORK, 'release', 'v' + a.version)
