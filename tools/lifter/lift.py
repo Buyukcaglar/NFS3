@@ -93,11 +93,44 @@ def main():
         for slot, dll, name in lf.import_list:
             f.write(f'    {{0x{slot:x}u, "{dll}", "{name}"}},\n')
         f.write("};\n\n")
+        # The registers each native routine's callers read back (its lifted body's return mask: the
+        # others stay stale in the Cpu there). The PC check build compares only these between the
+        # native and the lifted body (src/runtime/native.c, nat_logged).
+        f.write(f"const unsigned {p}_native_rneed[][2] = {{\n")
+        for e in sorted(emit.NATIVE):
+            rn = lf.rneed[e] | (lf.rneed_indirect if e in lf.indirect else 0)
+            f.write(f"    {{0x{e:x}u, 0x{rn | emit.R_ESP:x}u}},\n")
+        f.write(f"}};\nconst unsigned {p}_native_rneed_n = {len(emit.NATIVE)};\n\n")
+        # After each direct call to a native routine: what the caller can still read (emit.py,
+        # native_return_live), by return address. Calls not listed use the routine's mask above.
+        rl = lf.native_return_live()
+        f.write(f"const unsigned {p}_native_retlive[][2] = {{\n")
+        for a in sorted(rl):
+            f.write(f"    {{0x{a:x}u, 0x{rl[a]:x}u}},\n")
+        f.write(f"}};\nconst unsigned {p}_native_retlive_n = {len(rl)};\n\n")
         f.write(f"const X86Module {p}_module = {{\n")
         f.write(f'    "{os.path.basename(args.pe)}", 0x{img.base:x}u, 0x{img.size:x}u, 0x{img.entry:x}u,\n')
         f.write(f"    0x{img.code_lo:x}u, 0x{img.code_hi:x}u,\n")
         f.write(f"    funcs, {len(entries)}, imports, {len(lf.import_list)}\n}};\n")
     print(f"wrote             {k} C files, {nbytes / 1e6:.1f} MB, {len(entries)} functions, {len(lf.import_list)} imports")
+    # what this output was made from (tools/buildid.py puts it in every build's manifest)
+    import hashlib
+    import json
+
+    def sha(path):
+        return hashlib.sha256(open(path, "rb").read()).hexdigest()
+    here = os.path.dirname(os.path.abspath(__file__))
+    lifter = hashlib.sha256()
+    for name in sorted(n for n in os.listdir(here) if n.endswith(".py")):
+        lifter.update(name.encode() + b"\0" + sha(os.path.join(here, name)).encode() + b"\n")
+    with open(os.path.join(args.out, f"{p}_lift_manifest.json"), "w", encoding="utf8", newline="\n") as f:
+        json.dump({"input": os.path.basename(args.pe), "input_sha256": sha(args.pe), "input_bytes": os.path.getsize(args.pe),
+                   "lifter_sha256": lifter.hexdigest(), "prefix": p, "files_requested": args.files,
+                   "options": {"NFS3_LIFT_X87FN": emit.X87_FUNCTION, "NFS3_LIFT_FQ": emit.FLOAD_BATCH,
+                               "NFS3_LIFT_SLOTS": emit.FRAME_SLOTS, "NFS3_LIFT_FWD": emit.FLOAD_FWD},
+                   "natives": sorted(f"{e:#x}" for e in emit.NATIVE), "functions": len(entries),
+                   "unsupported_instructions": sum(lf.unsupported.values())}, f, indent=1, sort_keys=True)
+        f.write("\n")
     if lf.unsupported:
         print("unsupported instructions (lifted as traps):")
         for mn, cnt in lf.unsupported.most_common():

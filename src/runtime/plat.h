@@ -29,5 +29,7 @@ void plat_thread_exit(void);            /* ends the calling host thread */
 /* a host thread that never runs guest code (the driver worker): kept out of the guest threads'
  * core pinning, on a core of its own where the platform has one */
 int plat_worker_start(void (*fn)(void *), void *arg, uint32_t stack_size);   /* 0 on success */
+/* a thread on a core of its own for split native loops (native.c); -1 where there is none (PC, PS3) */
+int plat_helper_start(void (*fn)(void *), void *arg, uint32_t stack_size);
 
 #endif

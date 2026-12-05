@@ -49,7 +49,7 @@ Full list: [docs/FEATURES.md](docs/FEATURES.md).
 | | Windows | PlayStation 3 | PS Vita |
 |---|---|---|---|
 | Resolution | window size (any) | 1920x1080 | 960x544 |
-| Frame rate at the highest settings | full speed | about 43 fps (faster with a shorter View Distance) | about 30 fps |
+| Frame rate at the highest settings | full speed | about 43 fps (faster with a shorter View Distance) | about 17-18 fps in v1.1; about 24-28 fps in the next release (below 30 fps) |
 | Needs | Windows 10 or later, OpenGL 2.1 | homebrew-enabled firmware (CFW or HEN) | HENkaku/Ensō |
 
 ## Install

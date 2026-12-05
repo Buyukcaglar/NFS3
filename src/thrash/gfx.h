@@ -78,4 +78,31 @@ void gfx_read(uint32_t *argb);
 void gfx_write(const uint32_t *argb);
 void gfx_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1);   /* rows y0..y1-1; argb is row y0 */
 
+/* PC reference build: the driver's calls go through the command capture first (gfxcap.c), which
+ * hashes them in order for the deterministic check and then calls the renderer. */
+#ifdef GFX_CAPTURE
+void gfxcap_target(uint32_t w, uint32_t h, float sc, float ox, float oy);
+void gfxcap_viewport(int x0, int y0, int x1, int y1);
+void gfxcap_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
+void gfxcap_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n);
+void gfxcap_present(int vsync);
+int gfxcap_tex_new(uint32_t w, uint32_t h, uint32_t levels);
+void gfxcap_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_t *argb);
+void gfxcap_tex_free(int id);
+void gfxcap_read(uint32_t *argb);
+void gfxcap_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1, uint32_t width);
+#ifndef GFX_CAPTURE_IMPL
+#define gfx_target gfxcap_target
+#define gfx_viewport gfxcap_viewport
+#define gfx_clear gfxcap_clear
+#define gfx_draw gfxcap_draw
+#define gfx_present gfxcap_present
+#define gfx_tex_new gfxcap_tex_new
+#define gfx_tex_upload gfxcap_tex_upload
+#define gfx_tex_free gfxcap_tex_free
+#define gfx_read gfxcap_read
+#define gfx_write_rows(argb, y0, y1) gfxcap_write_rows(argb, y0, y1, GFX_CAPTURE_WIDTH)
+#endif
+#endif
+
 #endif

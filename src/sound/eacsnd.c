@@ -107,6 +107,7 @@ API(directserve) {
     if (need > CHUNK_FRAMES) need = CHUNK_FRAMES;
     pull(c, need);
     for (i = 0; i < need * 2; i++) S.host[i] = (int16_t)LD16(S.gbuf + i * 2u);   /* the game writes little-endian */
+    rt_det_audio(S.host, need);         /* deterministic check: the sound stream (core.c) */
     if (S.null_sink) S.null_pushed += need;
     else audio_push(S.host, need);
     RET(0, SND_OK);

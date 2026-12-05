@@ -35,7 +35,20 @@ static uint32_t g_host_fn_count;
  * builds that translate correctly give the same hashes. NFS3_DET_FRAMES=n ends the run after n. */
 int x86_det;
 uint64_t rt_det_us;
+uint64_t (*rt_det_cmd_hook)(uint32_t *n);
+uint64_t (*rt_det_nat_hook)(uint32_t *n);
+/* deterministic mode: the mixed sound the game hands over (eacsnd.c), hashed in order; each frame
+ * line carries the hash and the number of sample frames since the last one */
+static uint64_t det_aud_h = 0xcbf29ce484222325ull;
+static uint32_t det_aud_n;
+void rt_det_audio(const int16_t *stereo, uint32_t frames) {
+    uint32_t i;
+    if (!x86_det) return;
+    for (i = 0; i < frames * 2u; i++) det_aud_h = (det_aud_h ^ (uint16_t)stereo[i]) * 0x100000001B3ull;
+    det_aud_n += frames;
+}
 static uint32_t g_det_slice, g_det_frames, g_det_end;
+uint32_t rt_det_hash_every = 1;         /* hash guest memory every n frames (the PS3 sets 60: 112 MB a hash) */
 void x86_det_tick(Cpu *c) {
     rt_det_us++;
     if (++g_det_slice >= 1000u) { g_det_slice = 0; rt_yield(c); }
@@ -44,6 +57,13 @@ void x86_det_tick(Cpu *c) {
 static uint32_t g_stack_lo[MAX_STACKS], g_stack_hi[MAX_STACKS], g_nstacks;
 void rt_det_start(void) {
     const char *e = getenv("NFS3_DET_FRAMES");
+#if !defined(X86_DET_TICKS) && (defined(__PPU__) || defined(__powerpc64__) || defined(__vita__))
+    /* the virtual clock moves at guest call sites (X86_TICK), which console builds leave out unless
+     * built with -DX86_DET_TICKS: without them it would stand still and the game wait forever */
+    rt_log("det: deterministic mode refused: this build has no call-site ticks (build with -DX86_DET_TICKS)");
+    (void)e;
+    return;
+#endif
     x86_det = 1;
     g_det_end = e ? (uint32_t)atoi(e) : 0;
     rt_log("det: deterministic mode%s", g_det_end ? "" : " (no frame limit)");
@@ -58,6 +78,7 @@ void rt_det_frame(void) {
     uint32_t at = 0, i;
     if (!x86_det) return;
     g_det_frames++;
+    if (rt_det_hash_every > 1 && g_det_frames % rt_det_hash_every) { det_aud_h = 0xcbf29ce484222325ull; det_aud_n = 0; goto det_end; }
     for (;;) {                          /* the arena in address order, skipping every guest stack */
         uint32_t next = g_arena_size, skip_to = 0;
         for (i = 0; i < g_nstacks; i++)
@@ -66,7 +87,17 @@ void rt_det_frame(void) {
         if (next >= g_arena_size) break;
         at = skip_to;
     }
-    rt_log("det: frame %u t %.3f s hash %016llx", g_det_frames, rt_det_us / 1e6, (unsigned long long)h);
+    {   /* the frame's line: guest memory, then (when captured) the ordered renderer commands and the
+         * natives' register/x87/stack effects; tools/det_check.py compares each with its reference */
+        char extra[192];
+        int k = 0;
+        extra[0] = 0;
+        if (rt_det_cmd_hook) { uint32_t n = 0; uint64_t ch = rt_det_cmd_hook(&n); k += snprintf(extra + k, sizeof extra - (size_t)k, " cmd %016llx n %u", (unsigned long long)ch, n); }
+        if (rt_det_nat_hook) { uint32_t n = 0; uint64_t nh = rt_det_nat_hook(&n); k += snprintf(extra + k, sizeof extra - (size_t)k, " nat %016llx n %u", (unsigned long long)nh, n); }
+        k += snprintf(extra + k, sizeof extra - (size_t)k, " aud %016llx n %u", (unsigned long long)det_aud_h, det_aud_n);
+        det_aud_h = 0xcbf29ce484222325ull; det_aud_n = 0;
+        rt_log("det: frame %u t %.3f s hash %016llx%s", g_det_frames, rt_det_us / 1e6, (unsigned long long)h, extra);
+    }
     {   /* NFS3_DET_DUMP=frame,...: the whole arena to mem_<frame>.bin (in NFS3_DET_DUMP_DIR, default the
          * working folder); two runs that differ in one input, dumped at the same frame, show where the
          * game keeps what that input changed */
@@ -84,6 +115,7 @@ void rt_det_frame(void) {
             e = *end ? end + 1 : end;
         }
     }
+det_end:
     if (g_det_end && g_det_frames >= g_det_end) { rt_log("det: %u frames, done", g_det_frames); fflush(NULL); _Exit(0); }
 }
 
@@ -305,13 +337,99 @@ void rt_prof_dump(void) {
     memset(prof_call, 0, sizeof prof_call);
 }
 
-/* Frame statistics: a histogram of the game thread's per-frame work time in 0.1 ms bins. The tail is
- * what matters for 60 fps (vsync turns a 17 ms frame into a 33 ms one), so the line shows p50, p95,
- * p99, max, the frames over 16.7 ms and how long frames stayed on screen. */
-#define FS_BINS 500u                    /* 0..49.9 ms; longer frames go to the last bin */
+/* Frame statistics. Three times per frame are kept apart, because they overlap and cannot be added up:
+ *   work      the game thread from the end of one present to the start of the next (CPU work: game,
+ *             driver, submission calls);
+ *   present   inside the renderer's present: submission of the frame's end, plus every wait there
+ *             (the GPU finishing an earlier frame, a fence, the vertical blank);
+ *   interval  from one present's end to the next: what the player gets as frame time (work + present).
+ * The renderer adds what it knows through rt_frame_record: the part of present spent blocked, GPU
+ * completion times, and the display's own events through rt_flip_event (how many vertical blanks each
+ * frame really stayed on screen).
+ * Histograms have 0.1 ms bins up to 200 ms and an explicit overflow count, with the exact maximum beside
+ * them, so a percentile is never clamped (the first version stopped at 49.9 ms). Every frame also goes
+ * into a ring of raw records, written to USER/frames.csv after the measurement (rt_frame_dump: when the
+ * benchmark autopilot ends), so tails can be examined frame by frame; records lost to a full ring are
+ * counted, never silently dropped. */
+#define FS_BINS 2000u                   /* 0..199.9 ms in 0.1 ms bins; longer frames are counted in fs_over200 */
 #define FS_N 300u
-static uint32_t fs_hist[FS_BINS], fs_n, fs_over, fs_vb[4];
-static uint64_t fs_max, fs_sum;
+typedef struct { uint32_t hist[FS_BINS], n, over; uint64_t max, sum; } FsHist;
+static FsHist fs_work, fs_ivl, fs_pres;
+static uint32_t fs_n, fs_over, fs_over33, fs_vb[4];
+static uint64_t fs_wait_sum, fs_gpu_sum, fs_draw_sum;
+static uint32_t fs_gpu_n;
+
+static void fs_add(FsHist *h, uint64_t us) {
+    uint32_t b = (uint32_t)(us / 100u);
+    if (b >= FS_BINS) h->over++; else h->hist[b]++;
+    h->n++; h->sum += us;
+    if (us > h->max) h->max = us;
+}
+/* the pct-th percentile in 0.1 ms units; FS_BINS when it lies beyond the histogram (then see the maximum) */
+static uint32_t fs_pct(const FsHist *h, uint32_t pct) {
+    uint32_t want = (h->n * pct + 99u) / 100u, acc = 0, i;
+    for (i = 0; i < FS_BINS; i++) { acc += h->hist[i]; if (acc >= want) return i; }
+    return FS_BINS;
+}
+static int fs_fmt(char *o, size_t n, const FsHist *h) {
+    uint32_t p[3], i;
+    int k;
+    p[0] = fs_pct(h, 50); p[1] = fs_pct(h, 95); p[2] = fs_pct(h, 99);
+    k = snprintf(o, n, "avg %.1f", h->n ? h->sum / 1000.0 / h->n : 0.0);
+    for (i = 0; i < 3; i++)
+        k += p[i] >= FS_BINS ? snprintf(o + k, n - (size_t)k, " p%s >200", i == 0 ? "50" : i == 1 ? "95" : "99")
+                             : snprintf(o + k, n - (size_t)k, " p%s %u.%u", i == 0 ? "50" : i == 1 ? "95" : "99", p[i] / 10, p[i] % 10);
+    k += snprintf(o + k, n - (size_t)k, " max %.1f", h->max / 1000.0);
+    return k;
+}
+
+/* raw per-frame records */
+#define FR_N 16384u
+typedef struct { uint32_t id, work, present, wait, gpu, draw, vblanks, flags; } FrameRec;   /* times in us */
+static FrameRec *fr_ring;
+static uint32_t fr_next, fr_base_id, fr_dropped, fr_id;
+static uint64_t fr_prev_end;
+
+/* display events: the flip callback's thread writes, the game thread reads (one writer, one reader).
+ * An entry is written whole before the count that publishes it moves. */
+#define FLIP_N 64u
+static volatile uint32_t flip_w;
+static uint32_t flip_r, flip_lost, flip_seq;
+static struct { uint32_t vcount; uint64_t us; } flip_q[FLIP_N];
+static uint32_t flip_prev_vc; static uint64_t flip_prev_us; static int flip_have;
+static uint32_t dsp_vb[5];              /* frames shown for 1, 2, 3, 4, 5+ vertical blanks */
+static FsHist fs_disp;                  /* the same as times between flips */
+static uint32_t dsp_tot[5], dsp_frames; /* since the windows restarted */
+
+void rt_flip_event(uint32_t vcount, uint64_t us) {
+    uint32_t w = flip_w;
+    flip_q[w % FLIP_N].vcount = vcount; flip_q[w % FLIP_N].us = us;
+#if defined(__GNUC__)
+    __sync_synchronize();
+#endif
+    flip_w = w + 1u;
+}
+
+/* the flips since last time: flip k shows frame k, and ends frame k-1's time on screen */
+static void flip_collect(void) {
+    uint32_t w = flip_w;
+    if (w - flip_r > FLIP_N) { flip_lost += w - flip_r - FLIP_N; flip_r = w - FLIP_N; flip_have = 0; }
+    while (flip_r != w) {
+        uint32_t vc = flip_q[flip_r % FLIP_N].vcount; uint64_t us = flip_q[flip_r % FLIP_N].us;
+        flip_r++;
+        if (flip_have) {
+            uint32_t d = vc - flip_prev_vc;
+            dsp_vb[d < 1 ? 0 : d > 5 ? 4 : d - 1]++; dsp_tot[d < 1 ? 0 : d > 5 ? 4 : d - 1]++; dsp_frames++;
+            fs_add(&fs_disp, us - flip_prev_us);
+            if (fr_ring && flip_seq) {  /* the frame that left the screen: id flip_seq - 1 */
+                uint32_t id = flip_seq - 1u;
+                if (id >= fr_base_id && id - fr_base_id < fr_next && fr_next - (id - fr_base_id) <= FR_N)
+                    fr_ring[(id - fr_base_id) % FR_N].vblanks = d;
+            }
+        }
+        flip_have = 1; flip_prev_vc = vc; flip_prev_us = us; flip_seq++;
+    }
+}
 
 /* Native A/B (PS3: USER/ab lists native addresses, one-shot): every other 30 frames the listed natives
  * decline (native.c), and each statistics line adds the mean work time of both halves, so one run
@@ -320,12 +438,6 @@ uint32_t rt_nat_ab[16];
 int rt_nat_ab_old;
 static uint64_t ab_sum[2], ab_all[2];
 static uint32_t ab_n[2], ab_alln[2];
-
-static uint32_t fs_pct(uint32_t pct) {
-    uint32_t want = (fs_n * pct + 99u) / 100u, acc = 0, i;
-    for (i = 0; i < FS_BINS; i++) { acc += fs_hist[i]; if (acc >= want) return i; }
-    return FS_BINS - 1;
-}
 
 /* ---- frame-locked guest clock (benchmarks) -------------------------------------------------
  * USER/fixclock (consoles) or NFS3_FIXCLOCK=1 (PC): the game's clock (timeGetTime, GetTickCount)
@@ -350,19 +462,51 @@ static void fixclock_frame(void) {
 
 /* the frame statistics' windows start again here (the autopilot's first race frame), so with the
  * frame-locked clock every run's windows cover the same stretch of the race */
+static void fs_clear(void) {
+    memset(&fs_work, 0, sizeof fs_work); memset(&fs_ivl, 0, sizeof fs_ivl); memset(&fs_pres, 0, sizeof fs_pres);
+    memset(&fs_disp, 0, sizeof fs_disp);
+    memset(fs_vb, 0, sizeof fs_vb); memset(dsp_vb, 0, sizeof dsp_vb);
+    fs_n = fs_over = fs_over33 = 0; fs_wait_sum = fs_gpu_sum = fs_draw_sum = 0; fs_gpu_n = 0;
+}
 void rt_frame_stat_restart(const char *why) {
-    rt_log("frames: windows restart (%s)", why);
-    memset(fs_hist, 0, sizeof fs_hist);
-    memset(fs_vb, 0, sizeof fs_vb);
-    fs_n = fs_over = 0; fs_max = fs_sum = 0;
+    rt_log("frames: windows restart (%s) at frame id %u", why, fr_id);
+    fs_clear();
+    memset(dsp_tot, 0, sizeof dsp_tot); dsp_frames = 0;
+    fr_next = 0; fr_base_id = fr_id; fr_dropped = 0;      /* the records start with the race too */
 }
 
+/* After the measurement: the raw records to USER/frames.csv (PC: the user or game folder), one line a
+ * frame, times in microseconds. vblanks is 0 where the display event was not seen (the last frames,
+ * or a platform without display events). */
+void rt_frame_dump(const char *why) {
+    char path[1200];
+    FILE *f;
+    uint32_t i, n = fr_next < FR_N ? fr_next : FR_N, first = fr_next - n;
+    if (!fr_ring || !fr_next) return;
+    flip_collect();
+    snprintf(path, sizeof path, "%s/frames.csv", g_user_root[0] ? g_user_root : g_host_root);
+    if (!(f = fopen(path, "w"))) { rt_log("frames: cannot write %s", path); return; }
+    fprintf(f, "# %s; records %u, lost to the ring %u, display events lost %u; display 1/2/3/4/5+ vblanks %u/%u/%u/%u/%u\n",
+            why, n, fr_dropped, flip_lost, dsp_tot[0], dsp_tot[1], dsp_tot[2], dsp_tot[3], dsp_tot[4]);
+    fprintf(f, "id,work_us,present_us,wait_us,gpu_us,draw_us,vblanks,flags\n");
+    for (i = 0; i < n; i++) {
+        const FrameRec *r = &fr_ring[(first + i) % FR_N];
+        fprintf(f, "%u,%u,%u,%u,%u,%u,%u,%u\n", r->id, r->work, r->present, r->wait, r->gpu, r->draw, r->vblanks, r->flags);
+    }
+    fclose(f);
+    rt_log("frames: %u records written to %s (%s); %u lost to the ring, %u display events lost", n, path, why, fr_dropped, flip_lost);
+}
+
+/* Called at the start of each present with the game thread's work time since the previous present
+ * returned (vblanks: how long the previous frame stayed on screen where the caller knows; 0 otherwise).
+ * Opens the frame's record; rt_frame_record closes it at the end of the present. */
+uint32_t rt_bench_frames;
+static FrameRec fr_cur;
+/* Race frames presented since the autopilot's first race frame (0 before it): the frame records' count. */
+uint32_t rt_race_frame(void) { return fr_base_id ? fr_next : 0; }
 void rt_frame_stat(uint64_t work_us, uint32_t vblanks) {
     fixclock_frame();
-    uint32_t b = (uint32_t)(work_us / 100u);
-    if (b >= FS_BINS) b = FS_BINS - 1;
-    fs_hist[b]++; fs_n++; fs_sum += work_us;
-    if (work_us > fs_max) fs_max = work_us;
+    fs_add(&fs_work, work_us); fs_n++;
     if (work_us > 16683u) fs_over++;
     if (vblanks) fs_vb[vblanks > 3 ? 3 : vblanks - 1]++;
     if (g_timers) prof_frame_end();
@@ -370,6 +514,44 @@ void rt_frame_stat(uint64_t work_us, uint32_t vblanks) {
         ab_sum[rt_nat_ab_old] += work_us; ab_n[rt_nat_ab_old]++;
         if (fs_n % 30u == 0) rt_nat_ab_old ^= 1;
     }
+    memset(&fr_cur, 0, sizeof fr_cur);
+    fr_cur.id = fr_id; fr_cur.work = work_us > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)work_us;
+    fr_cur.flags = (uint32_t)rt_nat_ab_old;
+}
+
+void rt_resource(const char *what, uint32_t a, uint32_t b) {
+    static uint32_t n;
+    n++;
+    if ((n & (n - 1u)) == 0) rt_log("resource: %s (%u, %u); %u such events so far", what, a, b, n);
+}
+
+void rt_frame_gpu(uint32_t back, uint64_t gpu_us) {
+    fs_gpu_sum += gpu_us; fs_gpu_n++;
+    if (fr_ring && back >= 1 && back <= fr_next && back < FR_N) fr_ring[(fr_next - back) % FR_N].gpu = (uint32_t)gpu_us;
+}
+
+/* The end of a present: what the renderer measured for this frame (microseconds; gpu_us 0 = unknown,
+ * and it may describe an earlier frame, whose GPU work has finished by now: gpu_frames_back says which). */
+void rt_frame_record(uint64_t present_us, uint64_t wait_us, uint64_t gpu_us, uint32_t gpu_frames_back, uint64_t draw_us) {
+    uint64_t now = plat_ticks_us(), ivl = fr_prev_end ? now - fr_prev_end : 0;
+    fr_prev_end = now;
+    flip_collect();
+    fs_add(&fs_pres, present_us);
+    if (ivl) { fs_add(&fs_ivl, ivl); if (ivl > 33366u) fs_over33++; }
+    fs_wait_sum += wait_us; fs_draw_sum += draw_us;
+    if (gpu_us) { fs_gpu_sum += gpu_us; fs_gpu_n++; }
+    if (!fr_ring) fr_ring = (FrameRec *)calloc(FR_N, sizeof(FrameRec));
+    if (fr_ring) {
+        FrameRec *r = &fr_ring[fr_next % FR_N];
+        if (fr_next >= FR_N) fr_dropped++;
+        fr_cur.present = (uint32_t)present_us; fr_cur.wait = (uint32_t)wait_us; fr_cur.draw = (uint32_t)draw_us;
+        *r = fr_cur;
+        fr_next++;
+        if (gpu_us && gpu_frames_back < fr_next && gpu_frames_back < FR_N) fr_ring[(fr_next - 1u - gpu_frames_back) % FR_N].gpu = (uint32_t)gpu_us;
+    }
+    fr_id++;
+    /* a benchmark of a fixed number of race frames: the records are written when that many are in */
+    if (rt_bench_frames && fr_base_id && fr_next == rt_bench_frames) rt_frame_dump("benchmark frame count reached");
     if (fs_n < FS_N) return;
     if (rt_nat_ab[0] && ab_n[0] && ab_n[1]) {
         ab_all[0] += ab_sum[0]; ab_all[1] += ab_sum[1]; ab_alln[0] += ab_n[0]; ab_alln[1] += ab_n[1];
@@ -379,14 +561,16 @@ void rt_frame_stat(uint64_t work_us, uint32_t vblanks) {
         ab_sum[0] = ab_sum[1] = 0; ab_n[0] = ab_n[1] = 0;
     }
     {
-        uint32_t p50 = fs_pct(50), p95 = fs_pct(95), p99 = fs_pct(99);
-        rt_log("frames: %u, work avg %.1f p50 %u.%u p95 %u.%u p99 %u.%u max %.1f ms, %u over 16.7; on screen 1/2/3+ vblanks %u/%u/%u",
-               fs_n, fs_sum / 1000.0 / fs_n, p50 / 10, p50 % 10, p95 / 10, p95 % 10, p99 / 10, p99 % 10, fs_max / 1000.0,
-               fs_over, fs_vb[0], fs_vb[1], fs_vb[2] + fs_vb[3]);
+        char w[96], iv[96], pr[96], ds[96];
+        fs_fmt(w, sizeof w, &fs_work); fs_fmt(iv, sizeof iv, &fs_ivl); fs_fmt(pr, sizeof pr, &fs_pres); fs_fmt(ds, sizeof ds, &fs_disp);
+        rt_log("frames: %u, work %s ms, %u over 16.7; on screen 1/2/3+ vblanks %u/%u/%u", fs_n, w, fs_over, fs_vb[0], fs_vb[1], fs_vb[2] + fs_vb[3]);
+        rt_log("frame times: to id %u; interval %s ms, %u over 33.4, %u beyond 200; present %s ms (blocked avg %.2f); submission avg %.2f ms; "
+               "GPU avg %.2f ms (%u frames); display %u flips: 1/2/3/4/5+ vblanks %u/%u/%u/%u/%u, between flips %s ms; lost: %u display events, %u records",
+               fr_id, iv, fs_over33, fs_ivl.over, pr, fs_wait_sum / 1000.0 / fs_n, fs_draw_sum / 1000.0 / fs_n,
+               fs_gpu_n ? fs_gpu_sum / 1000.0 / fs_gpu_n : 0.0, fs_gpu_n, fs_disp.n, dsp_vb[0], dsp_vb[1], dsp_vb[2], dsp_vb[3], dsp_vb[4], ds,
+               flip_lost, fr_dropped);
     }
-    memset(fs_hist, 0, sizeof fs_hist);
-    memset(fs_vb, 0, sizeof fs_vb);
-    fs_n = fs_over = 0; fs_max = fs_sum = 0;
+    fs_clear();
 }
 
 void x86_trace_enter(Cpu *c, uint32_t addr) { X86_ENTER(addr); }
@@ -674,6 +858,12 @@ static void load_image(const X86Module *m) {
         if (raw && rawsize && !((flags & 0x80) && !(flags & 0x40)) && raw + rawsize <= (uint32_t)len)
             memcpy(X86_PTR(m->base + va), file + raw, rawsize);
     }
+    {   /* the guest executable's identity, for run manifests (FNV-1a 64 of the file) */
+        uint64_t h = 0xcbf29ce484222325ull;
+        long k;
+        for (k = 0; k < len; k++) h = (h ^ file[k]) * 0x100000001B3ull;
+        rt_log("guest: %s, %ld bytes, fnv1a64 %016llx", m->file, len, (unsigned long long)h);
+    }
     free(file);
 
     g_fn_map = (uint16_t *)calloc(m->code_hi - m->code_lo, sizeof(uint16_t));
@@ -720,6 +910,11 @@ void rt_start(const X86Module *m, const char *host_root) {
     snprintf(g_host_root, sizeof g_host_root, "%s", host_root);
     x86_mem = (uint8_t *)plat_alloc_arena(g_arena_size);
     if (!x86_mem) rt_fatal(NULL, "cannot allocate the %u MB guest arena", g_arena_size >> 20);
+    {   /* which build this is (tools/buildid.py makes build_id.c): commit, dirty state, flag and
+         * generated-code hashes; the build's manifest beside its outputs has the rest */
+        extern const char nfs3_build_id[];
+        rt_log("build: %s", nfs3_build_id);
+    }
     {   /* byte order self-test: guest memory must read little-endian on every host */
         static const uint8_t probe[8] = {0x78, 0x56, 0x34, 0x12, 0x00, 0x00, 0x80, 0x3F};
         memcpy(x86_mem + 16, probe, 8);
@@ -728,6 +923,15 @@ void rt_start(const X86Module *m, const char *host_root) {
         ST32(16, 0); ST32(20, 0);
         rt_log("host: %s-endian, %u-bit pointers, arena %u MB", X86_HOST_BIG_ENDIAN ? "big" : "little",
                (unsigned)(sizeof(void *) * 8), g_arena_size >> 20);
+    }
+    {   /* x87 rounding self-test: the inline fast paths of x86.h against the slow ones on this host */
+        unsigned n = 0, bad;
+        uint64_t first = 0;
+        bad = x87_selftest(&n, &first);
+        if (bad) rt_log("x87 rounding self-test FAILED: %u of %u cases differ (first input bits %016llx); by helper: round %u, trunc %u, toint %u; first trunc difference: fast %016llx reference %016llx",
+                        bad, n, (unsigned long long)first, x87_selftest_bad[0], x87_selftest_bad[1], x87_selftest_bad[2],
+                        (unsigned long long)x87_selftest_got[0], (unsigned long long)x87_selftest_got[1]);
+        else rt_log("x87 rounding self-test: %u cases, fast and reference paths agree", n);
     }
     load_image(m);
     galloc_init((m->base + m->size + 0xFFFFu) & ~0xFFFFu, g_arena_size);

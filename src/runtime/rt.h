@@ -92,13 +92,41 @@ struct Cpu *rt_running_cpu(void);               /* the guest thread holding the 
  * (0 = unknown). Every 300 frames logs a `frames:` line with percentiles and the over-budget count. */
 void rt_frame_stat(uint64_t work_us, uint32_t vblanks);
 void rt_frame_stat_restart(const char *why);
+/* The end of each present (after rt_frame_stat at its start): the time inside the present, the part of
+ * it blocked on the GPU or the display, a GPU completion time when one became known (0: none; it
+ * belongs to the frame gpu_frames_back presents ago) and the frame's submission time. Logs the
+ * `frame times:` line beside `frames:` and keeps the raw per-frame records. */
+void rt_frame_record(uint64_t present_us, uint64_t wait_us, uint64_t gpu_us, uint32_t gpu_frames_back, uint64_t draw_us);
+/* From the display's flip callback (any one thread): a frame went on screen at vertical blank vcount. */
+void rt_flip_event(uint32_t vcount, uint64_t us);
+/* A GPU completion time for the frame `back` presents before the one now being presented (back >= 1),
+ * where the renderer learns several at once or late (Vita). */
+void rt_frame_gpu(uint32_t back, uint64_t gpu_us);
+void rt_frame_dump(const char *why);
+/* Something was dropped, leaked or not allocated for lack of room (a draw, a texture block, a buffer).
+ * Logged as "resource: ..." at the first, second, fourth, ... event, never silently: a benchmark run
+ * with such a line is not a valid measurement (tools/bench_manifest.py), since work was left out. */
+void rt_resource(const char *what, uint32_t a, uint32_t b);
+/* USER/benchframes (a number; PC: NFS3_BENCH_FRAMES): write the records when that many frames have been
+ * presented since the autopilot's first race frame. With the frame-locked clock two builds then
+ * measure exactly the same frames. At most 16384 (the ring). */
+extern uint32_t rt_bench_frames;   /* the raw records to USER/frames.csv (after a measurement) */
+uint32_t rt_race_frame(void);      /* race frames presented since the autopilot started (0 before) */
 extern int rt_fixclock;                 /* frame-locked guest clock (core.c) */
 uint32_t rt_guest_ms(void);             /* the game's clock: host ms, or frame-locked */
 /* deterministic mode (core.c): x86_det is set by rt_det_start; rt_det_us is the virtual clock */
 extern int x86_det;
 extern uint64_t rt_det_us;
 void rt_det_start(void);
+extern uint32_t rt_det_hash_every;              /* hash guest memory every n frames (1: every frame) */
 void rt_det_frame(void);                        /* at each presented frame: hash and log guest memory */
+/* set by the driver-command capture (thrash/gfxcap.c, PC): returns the hash of the renderer commands
+ * since the last call and their count; the frame line then carries both */
+extern uint64_t (*rt_det_cmd_hook)(uint32_t *n);
+/* native differential log (native.c, PC, NFS3_NATLOG=1): the hash and count of every native routine's
+ * register, x87 and stack-pointer effects since the last frame */
+extern uint64_t (*rt_det_nat_hook)(uint32_t *n);
+void rt_det_audio(const int16_t *stereo, uint32_t frames);     /* the mixed sound, as handed to the device */
 #define API_TRACE(...) do { if (g_log_api) rt_log(__VA_ARGS__); } while (0)
 
 Cpu *rt_cpu_new(uint32_t stack_size);

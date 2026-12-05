@@ -102,6 +102,7 @@ void keyq_pad2(InputPad *pad) {
     if (g_pad2_axes & 32u) { pad->r2 = 255; pad->buttons |= 1u << PAD_R2; }
 }
 
+static int g_ap_racing;                  /* 0 not yet, 1 the autopilot drives, 2 it has finished */
 void keyq_pad(InputPad *pad) {
     if (!g_pad_used) return;
     pad->connected = 1;
@@ -113,7 +114,9 @@ void keyq_pad(InputPad *pad) {
     if (g_pad_axes & 16u) { pad->l2 = 255; pad->buttons |= 1u << PAD_L2; }
     if (g_pad_axes & 32u) { pad->r2 = 255; pad->buttons |= 1u << PAD_R2; }
     if (g_pad_axes & 64u) {
-        static int racing;
-        if (autopilot_drive(pad) && !racing) { racing = 1; rt_frame_stat_restart("autopilot: race"); }
+        if (autopilot_drive(pad) && !g_ap_racing) { g_ap_racing = 1; rt_frame_stat_restart("autopilot: race"); }
+    } else if (g_ap_racing == 1) {       /* the script's autopilot time is over: the measurement ends here */
+        g_ap_racing = 2;
+        rt_frame_dump("autopilot: end");
     }
 }

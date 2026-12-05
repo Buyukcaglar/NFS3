@@ -64,6 +64,12 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
     keyq_state(keys);
     memset(&p, 0, sizeof p);
     memset(&d, 0, sizeof d);
+    if (x86_det) {                      /* deterministic mode: only the key script; a pad that nobody touches */
+        p.connected = 1;
+        *pad = p;
+        keyq_pad(pad);
+        return;
+    }
     if (sceCtrlPeekBufferPositive(0, &d, 1) >= 0) {
         b = d.buttons;
         p.connected = 1;

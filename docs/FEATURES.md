@@ -139,7 +139,7 @@ jolts off the road. `low` halves the strength and keeps only the impacts.
 |---|---|
 | Windows | full speed (60 fps and more) |
 | PS3 | about 43 fps; faster with a shorter View Distance |
-| PS Vita | about 30 fps |
+| PS Vita | about 17-18 fps in v1.1; about 24-28 fps in the next release. Not yet 30 fps |
 
 **How the speed comes:**
 - The translated code is optimised by the recompiler:

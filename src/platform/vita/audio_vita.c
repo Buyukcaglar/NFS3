@@ -48,11 +48,13 @@ static void fill(int16_t *dst) {
 }
 
 static int audio_loop(SceSize args, void *argp) {
+    extern void plat_fp_setup(void);
     static int16_t out[2][2 * GRAIN];
     int b = 0;
     uint32_t n = 0, starved0 = 0;
     int peak = 0;
     (void)args; (void)argp;
+    plat_fp_setup();                    /* the game's mixing callbacks may run here */
     while (running) {
         uint32_t i;
         fill(out[b]);

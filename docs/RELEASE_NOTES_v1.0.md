@@ -47,7 +47,7 @@ to making the game folder.
 |---|---|
 | Windows | full speed |
 | PS3 | about 43 fps; a shorter View Distance is faster |
-| PS Vita | about 30 fps |
+| PS Vita | about 17-18 fps (corrected 2026-12-05: "about 30 fps" was wrong; measured 55-58 ms a frame) |
 
 ## Files
 

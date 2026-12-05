@@ -13,6 +13,7 @@
 #include <math.h>
 #include <string.h>
 
+#define GFX_CAPTURE_WIDTH T.PW          /* gfx.h, PC capture: the width of the rows gfx_write_rows gets */
 #include "gfx.h"
 #include "plat.h"
 #include "rt.h"
@@ -206,15 +207,28 @@ static VJob *vj_get_cpu(void) { return &vj_cpu_job; }
 static void vj_sync_cpu(void) {}
 const VJobOps thrash_vjob_cpu = {vj_get_cpu, vj_run_cpu, vj_sync_cpu};
 
+#if defined(__vita__)
+void gfx_viewport_note(int x0, int y0, int x1, int y1);   /* gfx_vita.c: the game thread's copy */
+#define VP_NOTE(a, b, c, d) gfx_viewport_note(a, b, c, d)
+#else
+#define VP_NOTE(a, b, c, d) ((void)0)
+#endif
 /* ---- batching --------------------------------------------------------------------- */
 /* a rectangle of the mode in display pixels */
 static int px_x(int x) { return (int)(T.ox + (float)x * T.sc + 0.5f); }
 static int px_y(int y) { return (int)(T.oy + (float)y * T.sc + 0.5f); }
-static void viewport(int x0, int y0, int x1, int y1) { gfx_viewport(px_x(x0), px_y(y0), px_x(x1), px_y(y1)); }
+static void viewport(int x0, int y0, int x1, int y1) {
+    VP_NOTE(px_x(x0), px_y(y0), px_x(x1), px_y(y1));
+    gfx_viewport(px_x(x0), px_y(y0), px_x(x1), px_y(y1));
+}
 static void clear(int x0, int y0, int x1, int y1, uint32_t c) { gfx_clear(px_x(x0), px_y(y0), px_x(x1), px_y(y1), c, 1, 1); }
 
 static void dirty(void);
-static void drain(void);
+static void drain_at(int line);
+#define DRAIN_SITES 12
+static uint32_t drain_line[DRAIN_SITES], drain_n[DRAIN_SITES];
+#define drain() drain_at(__LINE__)          /* the line: the worker's statistics name what drains */
+static void q_cmd(uint32_t type, const uint32_t *w, uint32_t n);   /* the worker's queue, in order */
 static void worker_start(void);
 static uint64_t w_drains, w_wait_us;    /* the game thread's waits for the worker */
 static volatile uint64_t w_busy_us, w_wakes, w_posts;   /* the worker's time awake, its sleeps, the game's wake calls */
@@ -229,13 +243,15 @@ static uint32_t log_ms(void) {
     return plat_ticks_ms() - t0;
 }
 
-/* NFS3_DRAWLOG=s (debug aid): log the state of the 3000 draws that follow s seconds after start */
+/* NFS3_DRAWLOG=s (debug aid): log the state of the 3000 draws that follow s seconds after start;
+ * NFS3_DRAWLOG=fN: from page flip N on (with NFS3_DET, the frame numbers of the det lines) */
+static uint32_t flips_seen;
 static void draw_log(void) {
-    static int at = -1, left = 3000;   /* about 25 menu frames */
+    static int at = -1, left = 3000, by_flip;   /* about 25 menu frames */
     const GfxState *s = &T.bstate;
     const GfxVertex *v = T.vbuf;
-    if (at < 0) { const char *e = getenv("NFS3_DRAWLOG"); at = e ? atoi(e) * 1000 : 0; if (!e) left = 0; }
-    if (!left || log_ms() < (uint32_t)at) return;
+    if (at < 0) { const char *e = getenv("NFS3_DRAWLOG"); by_flip = e && *e == 'f'; at = e ? atoi(e + by_flip) * (by_flip ? 1 : 1000) : 0; if (!e) left = 0; }
+    if (!left || (by_flip ? flips_seen : log_ms()) < (uint32_t)at) return;
     left--;
     {
         float u0 = v->u, u1 = v->u, v0 = v->v, v1 = v->v, x0 = v->x, x1 = v->x, y0 = v->y, y1 = v->y;
@@ -280,18 +296,41 @@ static int whole_texture_tris(void) {
     return 1;
 }
 
+/* A filtered draw with wrapping texture addresses whose every u and v lies in [0, 1] repeats nothing,
+ * but at its edges the filter reaches across to the texture's opposite side. The game's trees are a
+ * half-tree texture drawn on two mirrored quads with u from 0 to 1: the opposite column is the tree's
+ * opaque middle at one edge and transparent black at the other, so every far tree got a line at its
+ * outer edges (up into the sky) and a dark seam down its middle (owner report, 2026-12-03). Such
+ * draws are sampled clamped: inside the texture nothing changes, at the edges the texture's own
+ * edge texels are used. Draws that tile (any u or v outside [0, 1], such as the road) keep wrapping. */
+static inline uint32_t uv_out(float f) {               /* 1 unless -1/4096 <= f <= 1 + 1/4096 (NaN: 1) */
+    uint32_t b, a;
+    memcpy(&b, &f, 4);
+    a = b & 0x7fffffffu;                                /* positive: up to 1 + 2^-12; negative: down to -2^-12 */
+    return a > (0x3f800800u - (b >> 31) * (0x3f800800u - 0x39800000u));
+}
+static int uv_inside_unit(void) {                       /* integer and branch-free: it sees every vertex of most batches */
+    uint32_t i, out = 0;
+    for (i = 0; i < T.nbatch; i++) out |= uv_out(T.vbuf[i].u) | uv_out(T.vbuf[i].v);
+    return !out;
+}
+
+static uint32_t fr_why[], fr_draws, fr_verts;
 static void flush(void) {
     if (T.nbatch) {
+        fr_why[9]++; fr_draws++; fr_verts += T.nbatch;     /* FR_OTHER unless reserve() names the reason */
         if (vj_batch) {
             if (thrash_vjob == &thrash_vjob_cpu) vj_close();   /* the copy below reads the batch */
             /* the checks below read the vertices: wait for them (menus, the drawing log) */
             static int dl = -1;
             if (dl < 0) dl = getenv("NFS3_DRAWLOG") != NULL;
-            if ((!T.bstate.linear && T.sc != 1.0f) || dl) vj_sync();
+            if ((!T.bstate.linear && T.sc != 1.0f) || T.bstate.address == GFX_ADDR_WRAP || dl) vj_sync();
             gfx_rhw_hint = vj_mx + 1u;
         }
         draw_log();
         if (!T.bstate.linear && T.sc != 1.0f && whole_texture_tris()) T.bstate.linear = 1;
+        if (T.bstate.address == GFX_ADDR_WRAP && T.bstate.tex && (T.bstate.linear || T.bstate.mip) && uv_inside_unit())
+            T.bstate.address = GFX_ADDR_CLAMP;
         gfx_draw(&T.bstate, T.prim, T.vbuf, T.nbatch);
         gfx_rhw_hint = 0;
         dirty();
@@ -300,9 +339,42 @@ static void flush(void) {
     vj_batch = 0; vj_mx = 0;
 }
 
+/* Why batches end (audit P1, T2.P2): counted where the next primitive cannot join the open batch, by
+ * the first thing that differs, in this order. "other" is every flush from elsewhere (the frame's end,
+ * a lock, a texture upload, a clear). Logged every 600 page flips; counting only, nothing changes. */
+enum { FR_PRIM, FR_TEX, FR_BLEND, FR_ALPHA, FR_DEPTH, FR_FILTER, FR_FOG, FR_TEXOP, FR_FULL, FR_OTHER, FR_COUNT };
+static uint32_t fr_why[FR_COUNT], fr_draws, fr_verts, fr_prims_in;
+static int flush_reason(int prim, uint32_t n) {
+    const GfxState *a = &T.bstate, *b = &R.st;
+    (void)n;
+    if (T.prim != prim) return FR_PRIM;
+    if (a->tex != b->tex) return FR_TEX;
+    if (a->blend != b->blend || a->blend_fn != b->blend_fn) return FR_BLEND;
+    if (a->alpha_test != b->alpha_test || a->alpha_func != b->alpha_func || a->alpha_ref != b->alpha_ref) return FR_ALPHA;
+    if (a->depth_test != b->depth_test || a->depth_write != b->depth_write || a->depth_func != b->depth_func) return FR_DEPTH;
+    if (a->linear != b->linear || a->mip != b->mip || a->address != b->address) return FR_FILTER;
+    if (a->fog != b->fog || a->fog_color != b->fog_color || a->specular != b->specular) return FR_FOG;
+    if (a->texop != b->texop) return FR_TEXOP;
+    return FR_FULL;                     /* the same state: the batch is full (or padding differs) */
+}
+static void flush_stats(void) {
+    static uint32_t flips;
+    if (++flips % 600u) return;
+    rt_log("thrash: batches end: prim %u, texture %u, blend %u, alpha test %u, depth %u, filter/address %u, fog/specular %u, texture op %u, full %u, other %u; "
+           "%u draws, %u vertices, %u primitives reserved (600 flips)",
+           fr_why[FR_PRIM], fr_why[FR_TEX], fr_why[FR_BLEND], fr_why[FR_ALPHA], fr_why[FR_DEPTH], fr_why[FR_FILTER], fr_why[FR_FOG], fr_why[FR_TEXOP],
+           fr_why[FR_FULL], fr_why[FR_OTHER], fr_draws, fr_verts, fr_prims_in);
+    memset(fr_why, 0, sizeof fr_why); fr_draws = fr_verts = fr_prims_in = 0;
+}
+
 static GfxVertex *reserve(int prim, uint32_t n) {
     GfxVertex *v;
-    if (T.nbatch && (T.prim != prim || memcmp(&T.bstate, &R.st, sizeof R.st) || T.nbatch + n > MAX_BATCH)) flush();
+    fr_prims_in++;
+    if (T.nbatch && (T.prim != prim || memcmp(&T.bstate, &R.st, sizeof R.st) || T.nbatch + n > MAX_BATCH)) {
+        fr_why[T.nbatch + n > MAX_BATCH && T.prim == prim && !memcmp(&T.bstate, &R.st, sizeof R.st) ? FR_FULL : flush_reason(prim, n)]++;
+        fr_why[FR_OTHER]--;             /* flush counts itself as "other" below */
+        flush();
+    }
     if (!T.nbatch) {
         T.prim = prim; T.bstate = R.st;
         T.vbuf = gfx_vertex_space(MAX_BATCH);
@@ -846,7 +918,7 @@ static void do_unlock(void) {
     }
     /* A locked front buffer is the screen itself in DirectDraw: what the game wrote there
      * (movie frames, for one) is visible without a page flip. */
-    if (T.window == 1) gfx_present(0);
+    if (T.window == 1) { flips_seen++; gfx_present(0); }
 }
 
 /* ---- entry points ----------------------------------------------------------------- */
@@ -997,6 +1069,7 @@ API(setvideomode) {
     T.material = 0;
     T.st.fog = 0; T.fog_alphas = 0;
     T.vx = T.vy = 0; T.vw = (int)T.W; T.vh = (int)T.H;
+    VP_NOTE(0, 0, (int)T.PW, (int)T.PH);
     gfx_viewport(0, 0, (int)T.PW, (int)T.PH);
     gfx_clear(0, 0, (int)T.PW, (int)T.PH, 0, 1, 1);   /* the side bars too */
     viewport(0, 0, (int)T.W, (int)T.H);
@@ -1014,21 +1087,43 @@ API(setvideomode) {
     RET(3, SUCCESS);
 }
 
+/* With the worker, the viewport, clears and flushes go into its queue in order (T3.V1): nothing in them
+ * is read back by the game, so it need not wait. The worker ends the open batch first, as drain would. */
+#define Q_VIEWPORT 5u
+#define Q_CLEAR    6u
+#define Q_FLUSH    7u
 API(clip) {
     int32_t x0 = (int32_t)ARG(0), y0 = (int32_t)ARG(1), x1 = (int32_t)ARG(2), y1 = (int32_t)ARG(3);
-    drain();
     T.vx = x0; T.vy = y0; T.vw = x1 - x0; T.vh = y1 - y0;
+    if (worker_up) {
+        uint32_t w[4] = {(uint32_t)px_x(x0), (uint32_t)px_y(y0), (uint32_t)px_x(x1), (uint32_t)px_y(y1)};
+        VP_NOTE((int)w[0], (int)w[1], (int)w[2], (int)w[3]);
+        q_cmd(Q_VIEWPORT, w, 4);
+        RET(4, SUCCESS);
+    }
+    drain();
     viewport(x0, y0, x1, y1);
     RET(4, SUCCESS);
 }
 API(clearwindow) {
+    int x0 = 0, y0 = 0, x1 = (int)T.W, y1 = (int)T.H;
+    if (T.vw > 0) { x0 = T.vx; y0 = T.vy; x1 = T.vx + T.vw; y1 = T.vy + T.vh; }
+    if (worker_up) {
+        uint32_t w[5] = {(uint32_t)px_x(x0), (uint32_t)px_y(y0), (uint32_t)px_x(x1), (uint32_t)px_y(y1), T.material};
+        q_cmd(Q_CLEAR, w, 5);
+        dirty();
+        RET(0, SUCCESS);
+    }
     drain();
-    if (T.vw <= 0) clear(0, 0, (int)T.W, (int)T.H, T.material);
-    else clear(T.vx, T.vy, T.vx + T.vw, T.vy + T.vh, T.material);
+    clear(x0, y0, x1, y1, T.material);
     dirty();
     RET(0, SUCCESS);
 }
-API(flushwindow) { drain(); RET(0, SUCCESS); }
+API(flushwindow) {
+    if (worker_up) q_cmd(Q_FLUSH, NULL, 0);
+    else drain();
+    RET(0, SUCCESS);
+}
 /* The race resolution is the port's choice: the native mode. The game keeps the settings it loads
  * from config.dat at 0x6fbb40 (0x446550); the resolution chosen in Options is the 16-bit width and
  * height at +0xd8 / +0xda with bit 0 of +0xd4 for 32 bits. The Modern Patch's 0x448394 looks that up
@@ -1049,6 +1144,8 @@ API(pageflip) {
     force_race_mode();
     drain();
     if (T.locked) rt_log("thrash: pageflip while locked");
+    flush_stats();
+    flips_seen++;
     gfx_present(1);
     {   static uint32_t flips;
         if (rt_prof_on() && ++flips % 100 == 0) tprof_dump(); }
@@ -1057,13 +1154,24 @@ API(pageflip) {
         if (++n % 300 == 0) {
             rt_log("thrash worker: %u drains a frame, the game waited %.2f ms a frame; worker awake %.2f ms, %u sleeps, %u wake calls a frame",
                    (unsigned)(w_drains / 300), (double)w_wait_us / 300000.0, (double)w_busy_us / 300000.0, (unsigned)(w_wakes / 300), (unsigned)(w_posts / 300));
+            {   char b[160]; int i, o = 0;
+                for (i = 0; i < DRAIN_SITES && drain_line[i] && o < (int)sizeof b - 24; i++)
+                    o += snprintf(b + o, sizeof b - o, " %u:%u", (unsigned)drain_line[i], (unsigned)(drain_n[i] / 300));
+                b[o] = 0;
+                rt_log("thrash worker: drains by thrash.c line (a frame):%s", o ? b : " none");
+                memset(drain_n, 0, sizeof drain_n);
+            }
             w_drains = w_wait_us = 0; w_busy_us = w_wakes = w_posts = 0;
         }
     }
     dirty();                            /* a flip swaps in the other buffer */
     RET(0, 0);
 }
-API(sync) { drain(); RET(1, FAILURE); }
+API(sync) {
+    if (worker_up) q_cmd(Q_FLUSH, NULL, 0);   /* nothing is read back: ordering is enough */
+    else drain();
+    RET(1, FAILURE);
+}
 API(lockwindow) { setup(); RET(0, do_lock()); }
 API(unlockwindow) { do_unlock(); RET(1, SUCCESS); }
 
@@ -1316,7 +1424,8 @@ static int r_sent_ok;
 /* A sleeping worker is woken only when a good part of a frame waits for it (or at a drain): each
  * wake is a system call on both threads, and with one every 32 primitives (about 200 a frame) the
  * PS3's game thread lost more than the worker took from it. */
-#define WAKE_WORDS 8192u
+uint32_t thrash_wake_words = 8192u;   /* platforms may set it (Vita: USER/wake) for comparisons */
+#define WAKE_WORDS thrash_wake_words
 static void q_publish_wake(int force) {
     __sync_synchronize();
     q_head = q_w;
@@ -1350,6 +1459,12 @@ static void q_raw(uint32_t type, const uint32_t *w, uint32_t n) {
     if (++q_unpub >= 32) q_publish();
 }
 
+static void q_cmd(uint32_t type, const uint32_t *w, uint32_t n) {
+    uint32_t none = 0;
+    q_raw(type, n ? w : &none, n);
+    q_publish();                        /* a command ends a run of primitives: let the worker see it */
+}
+
 static void worker_main(void *arg) {
     uint32_t done = 0;
     uint64_t t0 = plat_ticks_us();
@@ -1362,8 +1477,13 @@ static void worker_main(void *arg) {
             const uint32_t *p;
             if (q_r == QN || Q[q_r] == Q_WRAP) { q_r = 0; continue; }
             hd = Q[q_r]; n = hd >> 8; p = Q + q_r + 1;
-            if ((hd & 0xFF) == 0) memcpy(&R, p, sizeof R);
-            else r_prim((int)(hd & 0xFF), p, (const float *)p);
+            switch (hd & 0xFF) {
+            case 0: memcpy(&R, p, sizeof R); break;
+            case Q_VIEWPORT: flush(); gfx_viewport((int)p[0], (int)p[1], (int)p[2], (int)p[3]); break;
+            case Q_CLEAR: flush(); gfx_clear((int)p[0], (int)p[1], (int)p[2], (int)p[3], p[4], 1, 1); break;
+            case Q_FLUSH: flush(); break;
+            default: r_prim((int)(hd & 0xFF), p, (const float *)p);
+            }
             q_r += n + 1;
             if (++done % 64u == 0) {
                 __sync_synchronize();
@@ -1407,9 +1527,12 @@ static void worker_start(void) {
 }
 
 /* the game thread: everything queued so far drawn, the worker idle */
-static void drain(void) {
+static void drain_at(int line) {
     if (worker_up) {
         uint64_t t0 = plat_ticks_us();
+        int i;
+        for (i = 0; i < DRAIN_SITES && drain_line[i] && drain_line[i] != (uint32_t)line; i++) ;
+        if (i < DRAIN_SITES) { drain_line[i] = (uint32_t)line; drain_n[i]++; }
         q_publish();
         w_drain = 1;
         __sync_synchronize();

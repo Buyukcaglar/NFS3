@@ -528,6 +528,60 @@ class Lifter:
                         work.append(cal); queued.add(cal)
         return rounds
 
+    def native_return_live(self, slots=(0x9ef900, 0x9efa00)):
+        """For the PC check build's native log only (nothing generated changes): after each direct
+        call to a NATIVE routine, the registers its caller reads back from the Cpu (return address ->
+        mask, ESP always in; not those the routine is shown to give back unchanged, which the caller
+        keeps itself). As reg_liveness, with one difference: an indirect call through the renderer
+        table (slots in [lo, hi)) reads only the stack and writes only EAX. Those slots hold the
+        driver's entries, host code taking stack arguments (src/thrash/thrash.c); reg_liveness has to
+        assume any indirect call reads every register."""
+        P = self.pres
+        out = {}
+        callers = {e for e in self.an.functions
+                   for a in self.an.functions[e]
+                   if self.an.ins[a].mn == "call" and self.an.successors(self.an.ins[a])[1] in NATIVE}
+        for e in callers:
+            fl = self.flow(e)
+            need = self.rneed[e] | (self.rneed_indirect if e in self.indirect else 0)
+            live_in, live_out = {}, {}
+            changed = True
+            while changed:
+                changed = False
+                for ins, succ, kind, target, xt in reversed(fl):
+                    lo = 0
+                    for s_ in succ:
+                        lo |= live_in.get(s_, 0)
+                    for t in xt:
+                        lo |= self.rentry[t]
+                    kills, uses = self.reffects[ins.addr]
+                    op = ins.ops[0] if ins.ops else None
+                    imp = kind in ("icall", "itail") and self.import_of(op) is not None
+                    drv = (kind == "icall" and op[0] == "m" and op[2] is None and op[3] is None
+                           and slots[0] <= op[5] < slots[1])
+                    if kind == "ret":
+                        lo = need
+                    elif kind == "tail":
+                        lo, uses = 0, uses | self.rentry[target]
+                    elif kind == "itail":
+                        lo, uses = 0, (need | uses) if imp else RALL
+                    elif kind == "call":
+                        kills, uses = RALL & ~P.get(target, 0), uses | self.rentry[target]
+                    elif drv:
+                        kills, uses = _EAX, uses | R_ESP
+                    elif kind == "icall":
+                        kills, uses = (0, uses) if imp else (RALL, RALL)
+                    li = uses | (lo & ~kills)
+                    if live_out.get(ins.addr) != lo or live_in.get(ins.addr) != li:
+                        live_out[ins.addr] = lo
+                        live_in[ins.addr] = li
+                        changed = True
+            for ins, _, kind, target, _ in fl:
+                if kind == "call" and target in NATIVE:   # less what the routine gives back unchanged:
+                    # the generated caller keeps its own copy of those (X86_CALLM reload mask)
+                    out[ins.next] = (live_out.get(ins.addr, RALL) & ~P.get(target, 0)) | R_ESP
+        return out
+
     # ---- operands -----------------------------------------------------------------
     def ea(self, op):
         _, seg, base, index, scale, disp, _ = op

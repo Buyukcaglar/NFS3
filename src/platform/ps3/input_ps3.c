@@ -77,6 +77,12 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
     ensure_init();
     keyq_script_run(rt_guest_ms() - g_t0);
     keyq_state(keys);
+    if (x86_det) {                      /* deterministic mode: only the key script; a pad that nobody touches */
+        memset(pad, 0, sizeof *pad);
+        pad->connected = 1;
+        keyq_pad(pad);
+        return;
+    }
     if (ioPadGetInfo(&info) == 0) {
         g_npads = 0;
         for (i = 0; i < MAX_PADS; i++) {

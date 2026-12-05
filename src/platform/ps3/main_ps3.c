@@ -13,6 +13,7 @@
 #include "plat.h"
 
 #include "rt.h"
+#include "thrash_vjob.h"
 
 #define APP_DIR "/dev_hdd0/game/NFS300001/USRDIR"
 
@@ -65,6 +66,15 @@ int main(void) {
         if (stat(APP_DIR "/USER/prof", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/prof"); rt_prof_start(); }
         if (stat(APP_DIR "/USER/smt_burn", &st) == 0) { extern int gfx_smt_burn; sysLv2FsUnlink(APP_DIR "/USER/smt_burn"); gfx_smt_burn = 1; }   /* gfx_ps3.c */
         if (stat(APP_DIR "/USER/fixclock", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/fixclock"); rt_fixclock = 1; }   /* frame-locked game clock (core.c), one-shot */
+        if (stat(APP_DIR "/USER/det", &st) == 0) {   /* deterministic mode (core.c), one-shot: every run the same frames;
+                                                      * the file may give how often guest memory is hashed (frames) */
+            FILE *f = fopen(APP_DIR "/USER/det", "r");
+            int every = 0;
+            if (f) { if (fscanf(f, "%d", &every) != 1) every = 0; fclose(f); }
+            sysLv2FsUnlink(APP_DIR "/USER/det");
+            rt_det_hash_every = every > 0 ? (uint32_t)every : 60u;
+            rt_det_start();
+        }
         {   /* USER/worker: the driver worker thread (thrash.c), one-shot */
             extern int thrash_worker_on;
             if (stat(APP_DIR "/USER/worker", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/worker"); thrash_worker_on = 1; }
@@ -89,6 +99,16 @@ int main(void) {
             }
         }
     }
+    {
+        extern uint32_t rt_nat_ab[16];
+        extern int thrash_worker_on, gfx_smt_burn;
+        {   /* USER/benchframes: kept until removed */
+        FILE *bf = fopen(APP_DIR "/USER/benchframes", "r");
+        if (bf) { unsigned v = 0; if (fscanf(bf, "%u", &v) == 1 && v <= 16384u) rt_bench_frames = v; fclose(bf); }
+    }
+    rt_log("switches: fixclock %d, det %d, prof %d, timers %d, worker %d, SPU vertex jobs %d, native A/B %d, smt_burn %d, API trace %d",
+               rt_fixclock, x86_det, rt_prof_on(), rt_prof_timers_on(), thrash_worker_on, thrash_vjob != NULL, rt_nat_ab[0] != 0, gfx_smt_burn, g_log_api);
+    }
     g_arena_size = 112u * 1024u * 1024u;
     snprintf(g_user_root, sizeof g_user_root, "%s", APP_DIR "/USER");   /* saves survive a reinstall */
     sysUtilRegisterCallback(0, on_sysutil, NULL);
@@ -102,6 +122,7 @@ int main(void) {
     }
     /* The game keeps nothing that needs saving here; stop the motors and leave. */
     rt_log("leaving");
+    x86_det = 0;                        /* deterministic mode: the waits below time out on the real clock */
     input_rumble(0, 0);
     audio_close();
     if (!gfx_stop(1500)) rt_log("no frame within 1.5 s; leaving with the RSX possibly busy");

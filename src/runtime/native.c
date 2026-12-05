@@ -8,6 +8,7 @@
  * reads them from there well after they were stored, and the results go back the same way. */
 #include <string.h>
 #include "x86.h"
+#include "plat.h"
 void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* a scheduling point too: keep */
 
 #define CHUNK 32
@@ -29,37 +30,24 @@ static inline void native_ret(Cpu *c, uint32_t pop) {
  *   limit at 0x7d34f8, else 8/4 for y below/above 0x7d3504/0x7d3500 and 1/2 for x below/above
  *   0x7d34fc/0x7d350c (signed integer compares of the float bits, as the game does). Returns with
  *   ret 4. eax, ebx, ecx, edx end as the original leaves them; esi, edi, ebp are kept. */
-static int native_4bf4c0_(Cpu *c) {
+/* One range of points (both halves of a split call run this; each point depends only on itself). */
+typedef struct {
+    uint32_t src, dst, lim[5];
+    int32_t n;
+    double M[9], T[3], K[4];
+    uint32_t last_rhw, last_x, last_z, last_code;
+} ProjJob;
+
+static void proj_run(ProjJob *j) {
     uint8_t *const m = x86_mem;
-    int32_t n = (int32_t)c->r[0];
-    uint32_t src = c->r[2], mat = c->r[3], tr = c->r[1], dst, i;
-    uint32_t w[12 + 4], lim[5];
-    float f[16];
+    uint32_t src = j->src, dst = j->dst;
+    int32_t n = j->n;
     uint32_t in[CHUNK * 3];
     float pin[CHUNK * 3];
     float out[CHUNK * 4];
     uint32_t ob[CHUNK * 4];
-    double M[9], T[3], K[4];
-    uint32_t last_rhw = 0, last_x = 0, last_z = 0, last_code = 0;
-    if (n <= 0) return 0;
-    dst = x86_ld32_(m, c->r[4] + 4u);
-    if ((uint32_t)n > 0x01000000u || overlaps(dst, 32u * (uint32_t)n, src, 12u * (uint32_t)n) ||
-        overlaps(dst, 32u * (uint32_t)n, mat, 36) || overlaps(dst, 32u * (uint32_t)n, tr, 12) ||
-        overlaps(dst, 32u * (uint32_t)n, 0x56009cu, 16) || overlaps(dst, 32u * (uint32_t)n, 0x7d34f8u, 24))
-        return 0;
-    x86_trace_enter(c, 0x4bf4c0u);
-    for (i = 0; i < 9; i++) w[i] = x86_ld32_(m, mat + 4u * i);
-    for (i = 0; i < 3; i++) w[9 + i] = x86_ld32_(m, tr + 4u * i);
-    for (i = 0; i < 4; i++) w[12 + i] = x86_ld32_(m, 0x56009cu + 4u * i);
-    lim[0] = x86_ld32_(m, 0x7d34f8u);       /* rhw limit */
-    lim[1] = x86_ld32_(m, 0x7d3504u);       /* y min */
-    lim[2] = x86_ld32_(m, 0x7d3500u);       /* y max */
-    lim[3] = x86_ld32_(m, 0x7d34fcu);       /* x min */
-    lim[4] = x86_ld32_(m, 0x7d350cu);       /* x max */
-    memcpy(f, w, sizeof f);
-    for (i = 0; i < 9; i++) M[i] = f[i];
-    for (i = 0; i < 3; i++) T[i] = f[9 + i];
-    for (i = 0; i < 4; i++) K[i] = f[12 + i];
+    const double *M = j->M, *T = j->T, *K = j->K;
+    const uint32_t *lim = j->lim;
     while (n > 0) {
         uint32_t k, cnt = n > CHUNK ? CHUNK : (uint32_t)n;
         for (k = 0; k < cnt * 3; k++) in[k] = x86_ld32_(m, src + 4u * k);
@@ -97,16 +85,147 @@ static int native_4bf4c0_(Cpu *c) {
             x86_st32_(m, a + 8u, ob[4 * k + 2]);
             x86_st32_(m, a + 12u, R);
             x86_st8_(m, a + 0x14u, (uint8_t)code);
-            last_rhw = R; last_x = X; last_z = ob[4 * k + 2]; last_code = code;
+            j->last_rhw = R; j->last_x = X; j->last_z = ob[4 * k + 2]; j->last_code = code;
         }
         src += 12u * cnt;
         dst += 32u * cnt;
         n -= (int32_t)cnt;
     }
+}
+
+/* Split native loops (Vita: plat_helper_start, core 2). A helper thread spins for a job, runs it and
+ * marks it done; the game thread runs the first part meanwhile and waits for the helper's before it
+ * returns, so guest memory and registers end as with one thread. Only the points' own maths and
+ * stores run on the helper: no guest calls, no scheduler, no profiler. Off where there is no helper,
+ * in deterministic mode only for the parts' order, which does not change any result. */
+#define SPLIT_MIN 96                    /* points: below this the hand-over costs more than it saves */
+/* h_state: 0 idle, 4 a caller is posting, 1 job posted, 2 the helper runs it, 3 done. Every change
+ * that two threads race for is a compare-and-swap, so the game thread never waits on a helper that has
+ * not started its part (it takes the part back), and a second caller while the helper is busy runs its
+ * whole call itself (no shared job is overwritten). */
+static volatile int h_state;
+static ProjJob *volatile h_job;
+static int h_up = -1;                   /* -1 not tried, 0 none, 1 running */
+uint64_t native_split_calls, native_split_points, native_whole_points, native_split_back, native_split_busy;
+/* The helper never holds a core it is not working on: it spins a little after a part (the calls come in
+ * runs), then sleeps on h_sem. It runs below the game threads' priority, so a game thread placed on its
+ * core always runs; and a caller that waits on it gives its own core up now and then (plat_relax), so
+ * the helper, once it has a part, always gets to finish it. (2026-12-04: a helper that spun for ever at
+ * the game threads' priority hung the race start, when new game threads can land on its core.) */
+static volatile int h_cpu = -9, h_runs, h_asleep;
+static PlatSem *h_sem;
+int plat_cpu_id(void);                  /* the current core, -1 where unknown */
+void plat_relax(void);                  /* give the core up for a moment (no guest-clock effect) */
+void rt_log(const char *fmt, ...);
+uint64_t plat_ticks_us(void);
+#define IDLE_SPINS 20000u               /* roughly 50-100 us on the Vita before the helper sleeps */
+static void helper_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        uint32_t k = 0;
+        while (h_state != 1) {
+            __asm__ volatile("" ::: "memory");
+            if (++k >= IDLE_SPINS) {
+                h_asleep = 1;
+                __sync_synchronize();
+                if (h_state != 1) plat_sem_wait(h_sem);   /* a poster that saw h_asleep posts h_sem */
+                h_asleep = 0;
+                k = 0;
+            }
+        }
+        if (!__sync_bool_compare_and_swap(&h_state, 1, 2)) continue;   /* the caller took it back */
+        h_cpu = plat_cpu_id();
+        proj_run(h_job);
+        h_runs++;
+        __sync_synchronize();
+        h_state = 3;
+    }
+}
+static int helper_ok(void) {
+    if (h_up < 0) {
+        extern int plat_helper_start(void (*fn)(void *), void *arg, uint32_t stack_size);
+        extern int native_split_on;
+        h_up = 0;
+        if (native_split_on && (h_sem = plat_sem_new()) != NULL)
+            h_up = plat_helper_start(helper_main, NULL, 64u * 1024u) == 0;
+    }
+    return h_up;
+}
+int native_split_on = 0;                /* off: no gain once the helper sleeps between calls (2026-12-05, docs/perf);
+                                         * the platform may turn it on (Vita: USER/split) */
+
+static int native_4bf4c0_(Cpu *c) {
+    uint8_t *const m = x86_mem;
+    int32_t n = (int32_t)c->r[0];
+    uint32_t src = c->r[2], mat = c->r[3], tr = c->r[1], dst, i;
+    uint32_t w[12 + 4];
+    float f[16];
+    ProjJob a, b;
+    int posted;
+    if (n <= 0) return 0;
+    dst = x86_ld32_(m, c->r[4] + 4u);
+    if ((uint32_t)n > 0x01000000u || overlaps(dst, 32u * (uint32_t)n, src, 12u * (uint32_t)n) ||
+        overlaps(dst, 32u * (uint32_t)n, mat, 36) || overlaps(dst, 32u * (uint32_t)n, tr, 12) ||
+        overlaps(dst, 32u * (uint32_t)n, 0x56009cu, 16) || overlaps(dst, 32u * (uint32_t)n, 0x7d34f8u, 24))
+        return 0;
+    x86_trace_enter(c, 0x4bf4c0u);
+    for (i = 0; i < 9; i++) w[i] = x86_ld32_(m, mat + 4u * i);
+    for (i = 0; i < 3; i++) w[9 + i] = x86_ld32_(m, tr + 4u * i);
+    for (i = 0; i < 4; i++) w[12 + i] = x86_ld32_(m, 0x56009cu + 4u * i);
+    a.lim[0] = x86_ld32_(m, 0x7d34f8u);     /* rhw limit */
+    a.lim[1] = x86_ld32_(m, 0x7d3504u);     /* y min */
+    a.lim[2] = x86_ld32_(m, 0x7d3500u);     /* y max */
+    a.lim[3] = x86_ld32_(m, 0x7d34fcu);     /* x min */
+    a.lim[4] = x86_ld32_(m, 0x7d350cu);     /* x max */
+    memcpy(f, w, sizeof f);
+    for (i = 0; i < 9; i++) a.M[i] = f[i];
+    for (i = 0; i < 3; i++) a.T[i] = f[9 + i];
+    for (i = 0; i < 4; i++) a.K[i] = f[12 + i];
+    a.src = src; a.dst = dst; a.n = n;
+    a.last_rhw = a.last_x = a.last_z = a.last_code = 0;
+    posted = n >= SPLIT_MIN && helper_ok() && __sync_bool_compare_and_swap(&h_state, 0, 4);
+    if (n >= SPLIT_MIN && h_up > 0 && !posted) native_split_busy++;     /* another caller has the helper */
+    if (posted) {                           /* the second half on the helper, from a chunk boundary */
+        int32_t n1 = (n / 2 + CHUNK - 1) / CHUNK * CHUNK;
+        b = a;
+        b.src = src + 12u * (uint32_t)n1; b.dst = dst + 32u * (uint32_t)n1; b.n = n - n1;
+        a.n = n1;
+        h_job = &b;
+        __sync_synchronize();
+        h_state = 1;
+        __sync_synchronize();
+        if (h_asleep) plat_sem_post(h_sem);
+        proj_run(&a);
+        if (__sync_bool_compare_and_swap(&h_state, 1, 0)) {    /* the helper has not started: run it here */
+            proj_run(&b);
+            native_split_back++;
+        } else {
+            uint32_t spins = 0;
+            uint64_t t0 = 0;
+            int told = 0;
+            while (h_state != 3) {
+                __asm__ volatile("" ::: "memory");
+                if (spins > 20000u && (spins & 0xFFu) == 0) plat_relax();   /* let a helper on this core run */
+                if (++spins == 1000000u) t0 = plat_ticks_us();
+                else if (!told && spins > 1000000u && (spins & 0xFFFFu) == 0 && plat_ticks_us() - t0 > 250000u) {
+                    told = 1;           /* a stall: say where the two threads are (once per call) */
+                    rt_log("native split STALL: state %d, game thread on core %d, helper last on core %d, helper parts %d, n %d",
+                           h_state, plat_cpu_id(), h_cpu, h_runs, (int)n);
+                }
+            }
+            __sync_synchronize();
+            h_state = 0;
+        }
+        a.last_rhw = b.last_rhw; a.last_x = b.last_x; a.last_z = b.last_z; a.last_code = b.last_code;
+        native_split_calls++; native_split_points += (uint64_t)n;
+    } else {
+        proj_run(&a);
+        native_whole_points += (uint64_t)n;
+    }
     /* registers as the original leaves them after the last point */
-    c->r[3] = last_code;
-    if (last_code == 0x10) { c->r[0] = last_rhw; c->r[1] = lim[0]; c->r[2] = last_z; }
-    else { c->r[0] = last_x; c->r[1] = lim[3]; c->r[2] = lim[4]; }
+    c->r[3] = a.last_code;
+    if (a.last_code == 0x10) { c->r[0] = a.last_rhw; c->r[1] = a.lim[0]; c->r[2] = a.last_z; }
+    else { c->r[0] = a.last_x; c->r[1] = a.lim[3]; c->r[2] = a.lim[4]; }
     native_ret(c, 4);
     return 1;
 }
@@ -688,13 +807,13 @@ static int native_49da30_(Cpu *c) {
     NATIVE_TICK();
     nfs3_004e0210(c);
     c->r[4] = ebp - 0x14u;
+    last = c->r[1];                                    /* ecx as 0x4e0210 left it, when there are no vertices */
     K = x86_ldf64_(m, 0x53c6a0u);
     k_r = x86_ld32_(m, 0x55e6d0u); k_g = x86_ld32_(m, 0x55e6d4u); k_b = x86_ld32_(m, 0x55e6d8u);
     b_r = x86_ld32_(m, 0x55e6b8u); b_g = x86_ld32_(m, 0x55e6bcu); b_b = x86_ld32_(m, 0x55e6c0u);
     l_r = x86_ld32_(m, 0x55e6c4u); l_g = x86_ld32_(m, 0x55e6c8u); l_b = x86_ld32_(m, 0x55e6ccu);
     a_bits = x86_ld32_(m, 0x55e6e4u);
     amb = (b_r << 16 | a_bits) | (b_g << 8) | b_b;
-    last = X;
     for (i = 0; i < n;) {
         uint32_t cnt = n - i > CHUNK ? CHUNK : n - i, in[CHUNK];
         float d[CHUNK];
@@ -709,9 +828,9 @@ static int native_49da30_(Cpu *c) {
                 g = ((iv * k_g) >> 16) + b_g; if (g > l_g) g = l_g;
                 b = ((iv * k_b) >> 16) + b_b; if (b > l_b) b = l_b;
                 col = (r << 16 | a_bits) | (g << 8) | b;
-            } else col = amb;
+                last = col;                             /* the lit path builds the colour in ecx */
+            } else { col = amb; last = b_b; }           /* the unlit one in eax, ecx ends as [0x55e6c0] */
             x86_st32_(m, vtx + 32u * (i + k) + 0x10u, col);
-            last = col;
         }
         i += cnt;
     }
@@ -1184,6 +1303,112 @@ static int nat_off(uint32_t a) {
     return 0;
 }
 
+/* Native differential log (PC reference build; NFS3_NATLOG=1 in a deterministic run). Each call of a
+ * native routine, whether the native version or the lifted body runs it, folds the routine's address,
+ * the registers it was entered with and what it leaves behind (the eight registers, so the stack
+ * pointer too, the x87 stack top and control word, the direction flag, and ST(0) when the stack depth
+ * changed) into a hash; each frame's line carries it as "nat <hash> n <calls>". A run with natives and
+ * a run with them off (NFS3_NATIVE_OFF) must print the same stream: then the natives match the lifted
+ * code call for call in registers, x87 state and stack effects, beside the guest memory and the
+ * renderer commands the other two hashes cover. NFS3_NATLOG=<file> also writes each call of the frames
+ * NFS3_NATLOG_FRAMES=a-b (or n: the first n; default 2), to find where two runs part.
+ * Only the registers the caller can still read are compared: by return address, the lifter's table
+ * nfs3_native_retlive (emit.py native_return_live), else the routine's return mask nfs3_native_rneed
+ * (its lifted body writes back to the Cpu only those; the others stay stale there and differ from the
+ * native's without meaning anything), less the cases in natlog_dead. The registers a routine is
+ * entered with are not mixed in: a difference that matters shows in an output or in guest memory,
+ * and a dead one would only repeat an earlier caller's dead register. Each guest thread has its own
+ * hash (the sound thread's calls fall between the game thread's at other points when natives change
+ * the instruction count between scheduler ticks); a frame's line carries their XOR.
+ * NFS3_NATLOG_MASK=<hex> (bit i = r[i], default ff) narrows the comparison further, for a case that
+ * has been shown and noted. */
+#ifdef NFS3_PC_CHECKS
+#include <stdio.h>
+#include <stdlib.h>
+#include "rt.h"
+static int natlog_on = -1;
+#define NATLOG_SEED 0xcbf29ce484222325ull
+#define NATLOG_THREADS 16
+static Cpu *natlog_cpu[NATLOG_THREADS];
+static uint64_t natlog_th[NATLOG_THREADS];
+static uint64_t natlog_h = NATLOG_SEED;   /* the calling thread's, while one call is folded in */
+static uint32_t natlog_n, natlog_frame = 1, natlog_from = 1, natlog_frames = 2, natlog_mask = 0xff;
+static FILE *natlog_f;
+extern const unsigned nfs3_native_rneed[][2], nfs3_native_rneed_n, nfs3_native_retlive[][2], nfs3_native_retlive_n;
+/* Shown by reading the caller, beyond what the lifter's analysis can tell (it takes a 16-bit write as a
+ * read of the whole register): after the quad routine returns into either polygon loop (0x433840,
+ * 0x433bb0), every path writes all of EAX before reading its upper half (the loop head's
+ * mov eax, [esi + 8]; the exit's mov eax, esi); mov ax / test ax only read the half they wrote.
+ * So EAX is dead there; the native and the lifted body leave other values in it on clipped quads. */
+static const uint32_t natlog_dead[][2] = {{0x4339acu, 1u}, {0x433d1cu, 1u}};
+static uint32_t natlog_live(uint32_t a, uint32_t ret) {
+    unsigned lo = 0, hi = nfs3_native_retlive_n, i;
+    uint32_t m = 0;
+    while (lo < hi) {                                  /* the return address's mask (sorted table) */
+        unsigned mid = (lo + hi) / 2;
+        if (nfs3_native_retlive[mid][0] < ret) lo = mid + 1; else hi = mid;
+    }
+    if (lo < nfs3_native_retlive_n && nfs3_native_retlive[lo][0] == ret) m = nfs3_native_retlive[lo][1];
+    else for (i = 0; i < nfs3_native_rneed_n; i++) if (nfs3_native_rneed[i][0] == a) m = nfs3_native_rneed[i][1];
+    if (!m) m = 0xff;                                  /* called indirectly from elsewhere: everything */
+    for (i = 0; i < sizeof natlog_dead / sizeof natlog_dead[0]; i++) if (natlog_dead[i][0] == ret) m &= ~natlog_dead[i][1];
+    return m;
+}
+static int natlog_thread(Cpu *c) {
+    int i;
+    for (i = 0; i < NATLOG_THREADS && natlog_cpu[i]; i++) if (natlog_cpu[i] == c) return i;
+    if (i == NATLOG_THREADS) return NATLOG_THREADS - 1;      /* more threads than slots: they share the last */
+    natlog_cpu[i] = c; natlog_th[i] = NATLOG_SEED;
+    return i;
+}
+static uint64_t natlog_take(uint32_t *n) {
+    uint64_t r = 0;
+    int i;
+    for (i = 0; i < NATLOG_THREADS && natlog_cpu[i]; i++) { r ^= natlog_th[i]; natlog_th[i] = NATLOG_SEED; }
+    if (n) *n = natlog_n;
+    natlog_n = 0; natlog_frame++;
+    return r;
+}
+static void natlog_mix(uint64_t v) { natlog_h = (natlog_h ^ v) * 0x100000001B3ull; natlog_h ^= natlog_h >> 29; }
+static int natlog_init(void) {
+    const char *e = getenv("NFS3_NATLOG"), *m = getenv("NFS3_NATLOG_MASK"), *fr = getenv("NFS3_NATLOG_FRAMES");
+    natlog_on = e && *e && strcmp(e, "0") != 0;
+    if (!natlog_on) return 0;
+    if (m) natlog_mask = (uint32_t)strtoul(m, NULL, 16);
+    if (fr) { char *e2; natlog_from = (uint32_t)strtoul(fr, &e2, 10); natlog_frames = *e2 ? (uint32_t)strtoul(e2 + 1, NULL, 10) : natlog_from; if (!*e2) natlog_from = 1; }
+    if (strcmp(e, "1") != 0) natlog_f = fopen(e, "w");
+    rt_det_nat_hook = natlog_take;
+    rt_log("native log: on, register mask %02x", natlog_mask);
+    return 1;
+}
+static int nat_logged(Cpu *c, uint32_t a, int (*fn)(Cpu *), void (*lifted)(Cpu *)) {
+    uint32_t in[8], ftop0 = c->ftop, i, mask = natlog_mask & natlog_live(a, x86_ld32_(x86_mem, c->r[4]));
+    uint64_t st0 = 0;
+    int native, th;
+    memcpy(in, c->r, sizeof in);
+    native = !nat_off(a) && fn(c);
+    if (!native) lifted(c);
+    th = natlog_thread(c);
+    natlog_h = natlog_th[th];
+    natlog_mix(a);
+    for (i = 0; i < 8; i++) if (mask >> i & 1) natlog_mix(c->r[i]);
+    if (c->ftop != ftop0) memcpy(&st0, &c->st[c->ftop & 7], 8);
+    natlog_mix(c->ftop & 7u); natlog_mix(c->fcw); natlog_mix(c->df); natlog_mix(st0);
+    natlog_th[th] = natlog_h;
+    natlog_n++;
+    if (natlog_f && natlog_frame >= natlog_from && natlog_frame <= natlog_frames)
+        fprintf(natlog_f, "%u %u t%d mask %02x %x in %08x %08x %08x %08x %08x %08x %08x %08x out %08x %08x %08x %08x %08x %08x %08x %08x ftop %u>%u st0 %016llx\n",
+                natlog_frame, natlog_n, th, mask, a, in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7],
+                c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], ftop0 & 7u, c->ftop & 7u, (unsigned long long)st0);
+    return 1;                           /* the lifted body has run where the native one declined */
+}
+#define NATIVE(a8, ah, fn) void nfs3_##a8##_lifted(Cpu *c);     int native_##a8(Cpu *c) {         if (__builtin_expect(natlog_on, 0)) { if (natlog_on > 0 || natlog_init()) return nat_logged(c, ah, fn, nfs3_##a8##_lifted); }         return !nat_off(ah) && fn(c); }
+void native_natlog_start(void) { if (natlog_on < 0) natlog_init(); }    /* at start, so every frame line has the stream */
+#else
+#define NATIVE(a8, ah, fn) int native_##a8(Cpu *c) { return !nat_off(ah) && fn(c); }
+void native_natlog_start(void) {}
+#endif
+
 /* #define NATIVE_CHECK 1: runs the lifted body after each native call and logs any difference (PC test aid) */
 #ifdef NATIVE_CHECK
 #include <stdlib.h>
@@ -1228,17 +1453,17 @@ int native_004c12e0(Cpu *c) {      /* plans natively, runs the lifted body, comp
     return 1;
 }
 #else
-int native_004bf4c0(Cpu *c) { return !nat_off(0x4bf4c0u) && native_4bf4c0_(c); }
-int native_004c12e0(Cpu *c) { return !nat_off(0x4c12e0u) && native_4c12e0_(c); }
+NATIVE(004bf4c0, 0x4bf4c0u, native_4bf4c0_)
+NATIVE(004c12e0, 0x4c12e0u, native_4c12e0_)
 #endif
-int native_004c79a0(Cpu *c) { return !nat_off(0x4c79a0u) && native_4c79a0_(c); }
-int native_00433840(Cpu *c) { return !nat_off(0x433840u) && native_433840_(c); }
-int native_0041b300(Cpu *c) { return !nat_off(0x41b300u) && native_41b300_(c); }
-int native_004e03b0(Cpu *c) { return !nat_off(0x4e03b0u) && native_4e03b0_(c); }
-int native_004e0210(Cpu *c) { return !nat_off(0x4e0210u) && native_4e0210_(c); }
-int native_0049da30(Cpu *c) { return !nat_off(0x49da30u) && native_49da30_(c); }
-int native_0049db70(Cpu *c) { return !nat_off(0x49db70u) && native_49db70_(c); }
-int native_0049dbf0(Cpu *c) { return !nat_off(0x49dbf0u) && native_49dbf0_(c); }
-int native_00434380(Cpu *c) { return !nat_off(0x434380u) && native_434380_(c); }
-int native_005033e5(Cpu *c) { return !nat_off(0x5033e5u) && native_5033e5_(c); }
-int native_0051f7ad(Cpu *c) { return !nat_off(0x51f7adu) && native_51f7ad_(c); }
+NATIVE(004c79a0, 0x4c79a0u, native_4c79a0_)
+NATIVE(00433840, 0x433840u, native_433840_)
+NATIVE(0041b300, 0x41b300u, native_41b300_)
+NATIVE(004e03b0, 0x4e03b0u, native_4e03b0_)
+NATIVE(004e0210, 0x4e0210u, native_4e0210_)
+NATIVE(0049da30, 0x49da30u, native_49da30_)
+NATIVE(0049db70, 0x49db70u, native_49db70_)
+NATIVE(0049dbf0, 0x49dbf0u, native_49dbf0_)
+NATIVE(00434380, 0x434380u, native_434380_)
+NATIVE(005033e5, 0x5033e5u, native_5033e5_)
+NATIVE(0051f7ad, 0x51f7adu, native_51f7ad_)

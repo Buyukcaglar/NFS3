@@ -9,7 +9,7 @@ usage: python -I tools/release.py [--version 1.0] [--no-build]
   SHA256SUMS.txt                       every file above
 
 Written to _work/release/v<ver>/. The Windows program is built windowed (CMake option NFS3_GUI) in
-_work/build-rel; the consoles' builds are the usual ones (tools/ps3/build_ps3.py, tools/vita/build_vita.py).
+_work/build-rel; the consoles' builds are the usual ones (tools/ps3/build_ps3.py; tools/vita/build_vita.py --release, PGO + LTO).
 The texts come from public/release/ and public/LICENSE, recomplauncher.json from public/ (in the public
 repository: docs/release/, LICENSE and recomplauncher.json at the root).
 """
@@ -105,7 +105,7 @@ def ps3(ver, out, build):
 
 def vita(ver, out, build):
     if build:
-        run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'vita', 'build_vita.py')])
+        run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'vita', 'build_vita.py'), '--release'])   # PGO + LTO
     dst = os.path.join(out, 'NFS3-v%s-PSVita-nodata.vpk' % ver)
     shutil.copy2(os.path.join(WORK, 'vita', 'nfs3_update.vpk'), dst)
     rd = os.path.join(out, 'README-PSVita.txt')

@@ -112,7 +112,23 @@ static void on_flip(const u32 head) {
     (void)head;
     if (flip_vb_last) flip_vb_shown = vb - flip_vb_last;
     flip_vb_last = vb;
+    rt_flip_event(vb, plat_ticks_us());     /* every flip, queued: the display's real cadence (core.c) */
 }
+
+/* RSX timestamps (asynchronous: the RSX stores its clock when it reaches the command, the PPU reads it
+ * a frame later, when that frame's fence has passed anyway; nothing waits for them). Three a frame:
+ * 0 at the frame's first command, 1 after its last draw (before the copy to the display buffer),
+ * 2 after the wait for its flip. With the PPU's time at the final hand-over (the flush in present):
+ *   scene      stamp 1 - stamp 0: the RSX on the frame's draws, including any time it waited for the
+ *              PPU to hand over more commands (an upper bound of its drawing time);
+ *   backlog    stamp 1 - hand-over: what was still to draw when the PPU had finished the frame
+ *              (a lower bound of the drawing time; 0 when the RSX had kept up);
+ *   to flip    stamp 2 - hand-over: until the frame was on screen (ends at a vertical blank). */
+#define TS_BASE 64u
+#define TS_RING 32u
+static uint64_t ts_handover[TS_RING];   /* PPU time base at the frame's flush, in the RSX clock's unit (ns) */
+static uint64_t ts_scene, ts_backlog, ts_toflip; static uint32_t ts_n, ts_bad;
+static inline u32 ts_index(uint32_t frame, u32 k) { return TS_BASE + (frame % TS_RING) * 4u + k; }
 
 /* Rows y0..y0+n of one full-width A8R8G8B8 image to the same rows of another. Not
  * rsxSetTransferData: PSL1GHT's version compares an unsigned pitch with a signed limit, takes its
@@ -127,6 +143,11 @@ static void raw_method(u32 method, u32 value) {
     ctx->current[-2] = (1u << 18) | method;
     ctx->current[-1] = value;
 }
+/* A timestamp: NV4097_GET_REPORT with a pixel-count report, which the RSX stores with its clock
+ * (gcmGetTimeStamp reads the clock part). PSL1GHT's rsxSetTimeStamp cannot be used: it writes its
+ * argument one word too far, so the RSX gets an unset word as the argument and the real one as the
+ * next command (seen on the console: the RSX stopped at the first frame). */
+static void ts_stamp(u32 index) { raw_method(0x1800u, ((u32)GCM_ZPASS_PIXEL_CNT << 24) | (index << 4)); }
 /* NV4097_SET_ANTI_ALIASING_CONTROL: bit 0 multisampling on, bits 16-31 the sample mask */
 static void aa_control(int on) { raw_method(0x1d7c, on ? 0xFFFF0001u : 0xFFFF0000u); }
 
@@ -278,8 +299,16 @@ static rsxFragmentProgram *fp_2d(const unsigned char *blob, size_t size) {
     return p;
 }
 
+/* RSX memory for the buffers the renderer cannot do without. A failed allocation used to be used
+ * unchecked; it is at least named in the log before whatever follows. */
+static void *rsx_need(u32 align, u32 n, const char *what) {
+    void *p = rsxMemalign(align, n);
+    if (!p) { rt_resource(what, n, 0); rt_log("FATAL: no RSX memory for %s (%u bytes)", what, (unsigned)n); }
+    return p;
+}
+
 static void *to_local(const void *src, u32 n, u32 *off) {
-    void *d = rsxMemalign(128, n);
+    void *d = rsx_need(128, n, "PS3: a shader or vertex program");
     memcpy(d, src, n);
     rsxAddressToOffset(d, off);
     return d;
@@ -310,14 +339,14 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     disp_h = res.height;
     pitch = disp_w * 4;
     for (i = 0; i < 2; i++) {
-        void *b = rsxMemalign(64, disp_h * pitch);
+        void *b = rsx_need(64, disp_h * pitch, "PS3: a display buffer");
         memset(b, 0, disp_h * pitch);
         rsxAddressToOffset(b, &color_off[i]);
         disp_mem[i] = (u32 *)b;
         gcmSetDisplayBuffer((u32)i, color_off[i], pitch, disp_w, disp_h);
     }
-    rt_mem = (u32 *)rsxMemalign(64, disp_h * pitch); memset(rt_mem, 0, disp_h * pitch); rsxAddressToOffset(rt_mem, &rt_off);
-    { void *b = rsxMemalign(64, disp_h * pitch); rsxAddressToOffset(b, &depth_off); }
+    rt_mem = (u32 *)rsx_need(64, disp_h * pitch, "PS3: the render target"); memset(rt_mem, 0, disp_h * pitch); rsxAddressToOffset(rt_mem, &rt_off);
+    { void *b = rsx_need(64, disp_h * pitch, "PS3: the depth buffer"); rsxAddressToOffset(b, &depth_off); }
     tw = disp_w; th = disp_h; t_pitch = pitch; t_off = rt_off; t_depth = depth_off; t_mem = rt_mem;
     img = (u32 *)(host_mem + CB_SIZE);
     memset(img, 0, disp_h * pitch);
@@ -358,14 +387,45 @@ void gfx_open(uint32_t *width, uint32_t *height) {
         if (a >= 2) {
             u32 bytes;
             void *c, *d;
+            /* rsx_tiles (USER/port.txt; audit T2.P3; default 2 since 2026-12-04): 0 linear, as before; 1 the multisampled colour and
+             * depth in tiled regions (the RSX's memory layout for render targets: pitch from its table,
+             * 64 KB aligned); 2 tiled and compressed where that keeps the picture (below). Tiling and
+             * compression are undone by the memory controller for every access through the region, so
+             * only the RSX's memory traffic changes; the one exception found, 4x colour compression, is
+             * left off. */
+            int tiles = rt_cfg_int("rsx_tiles", 2);
             aa_mode = a >= 4 ? GCM_SURFACE_SQUARE_ROTATED_4 : GCM_SURFACE_DIAGONAL_CENTERED_2;
             aa_sx = 2; aa_sy = a >= 4 ? 2 : 1;
             aa_pitch = disp_w * 4u * aa_sx;
+            if (tiles) aa_pitch = gcmGetTiledPitchSize(aa_pitch);
             bytes = aa_pitch * disp_h * aa_sy;
-            c = rsxMemalign(64, bytes); d = rsxMemalign(64, bytes);
+            if (tiles) {                /* whole tile rows (32 lines in local memory), whole 64 KB */
+                u32 rows = (disp_h * aa_sy + GCM_TILE_LOCAL_ALIGN_HEIGHT - 1u) & ~(GCM_TILE_LOCAL_ALIGN_HEIGHT - 1u);
+                bytes = (aa_pitch * rows + GCM_TILE_ALIGN_SIZE - 1u) & ~(GCM_TILE_ALIGN_SIZE - 1u);
+            }
+            c = rsxMemalign(tiles ? GCM_TILE_ALIGN_OFFSET : 64, bytes); d = rsxMemalign(tiles ? GCM_TILE_ALIGN_OFFSET : 64, bytes);
+            if (c && d && !aa_pitch) { rsxFree(c); rsxFree(d); c = d = NULL; }
             if (c && d) {
                 memset(c, 0, bytes);
                 rsxAddressToOffset(c, &aa_off); rsxAddressToOffset(d, &aa_depth);
+                if (tiles) {
+                    u32 tags = bytes / GCM_TILE_ALIGN_SIZE;     /* compression tags: one per 64 KB */
+                    /* with rsx_tiles 2, rsx_comp: 1 colour, 2 depth, 3 both. Default: everything that keeps the
+                     * picture byte for byte (deterministic-mode captures, 2026-12-04): at 2x both; at 4x depth
+                     * only, because the 2x2 colour compression changes edge pixels (4,290 bytes of a frame, up
+                     * to 64 levels) */
+                    int comp = rt_cfg_int("rsx_comp", a >= 4 ? 2 : 3);
+                    u8 cc = tiles >= 2 && (comp & 1) ? (a >= 4 ? GCM_COMPMODE_C32_2X2 : GCM_COMPMODE_C32_2X1) : GCM_COMPMODE_DISABLED;
+                    u8 zc = tiles >= 2 && (comp & 2) ? (a >= 4 ? GCM_COMPMODE_Z32_SEPSTENCIL_ROTATED : GCM_COMPMODE_Z32_SEPSTENCIL_DIAGONAL)
+                                       : GCM_COMPMODE_DISABLED;
+                    s32 e1 = gcmSetTileInfo(0, GCM_LOCATION_RSX, aa_off, bytes, aa_pitch, cc, 0, 0);
+                    s32 e2 = gcmBindTile(0);
+                    s32 e3 = gcmSetTileInfo(1, GCM_LOCATION_RSX, aa_depth, bytes, aa_pitch, zc, (u16)tags, 2);
+                    s32 e4 = gcmBindTile(1);
+                    rt_log("gfx: anti-aliasing surfaces tiled, pitch %u, %u bytes each, compression colour %s, depth %s (%d %d %d %d)",
+                           aa_pitch, bytes, cc != GCM_COMPMODE_DISABLED ? "on" : "off", zc != GCM_COMPMODE_DISABLED ? "on" : "off", e1, e2, e3, e4);
+                    if (e1 || e2 || e3 || e4) rt_resource("PS3: tiled anti-aliasing surfaces refused", (u32)tiles, 0);
+                }
                 tw = disp_w; th = disp_h; t_pitch = aa_pitch; t_off = aa_off; t_depth = aa_depth;
                 aa_on = 1;
                 set_surface();
@@ -379,6 +439,12 @@ void gfx_open(uint32_t *width, uint32_t *height) {
             }
         }
         rt_log("gfx: anti-aliasing %ux, anisotropic filtering level %u", aa_on ? aa_sx * aa_sy : 1, aniso);
+        /* requested against effective: a fallback (no RSX memory for the samples) must show in every log,
+         * so a run at lower quality is never read as a faster one */
+        rt_log("quality: display %ux%u; antialias requested %d, effective %ux%s; mipmaps %d; anisotropy requested %d, RSX level %u; "
+               "surface layout rsx_tiles %d",
+               disp_w, disp_h, a, aa_on ? aa_sx * aa_sy : 1, (a >= 2) != (aa_on != 0) ? " (FALLBACK: not as requested)" : "",
+               rt_cfg_int("mipmaps", 1), n, aniso, aa_on ? rt_cfg_int("rsx_tiles", 2) : 0);
     }
     rt_log("gfx: RSX display %ux%u (resolution id %d); programs %s, attribs %d %d %d %d, texture unit %d", disp_w, disp_h, r,
            c_scale && c_op && c_flags && c_fogcol ? "ready" : "MISSING CONSTANTS", a_pos, a_col, a_spec, a_uv, u_tex);
@@ -447,8 +513,8 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
         if (!s_mem || p * h > s_bytes) {
             if (s_mem) { rsxFree(s_mem); }
             s_bytes = p * h;
-            s_mem = (u32 *)rsxMemalign(64, s_bytes); memset(s_mem, 0, s_bytes); rsxAddressToOffset(s_mem, &s_off);
-            if (!s_depth) { void *b = rsxMemalign(64, disp_h * pitch); rsxAddressToOffset(b, &s_depth); }   /* fits any mode */
+            s_mem = (u32 *)rsx_need(64, s_bytes, "PS3: the mode-sized surface"); memset(s_mem, 0, s_bytes); rsxAddressToOffset(s_mem, &s_off);
+            if (!s_depth) { void *b = rsx_need(64, disp_h * pitch, "PS3: the mode-sized surface's depth buffer"); rsxAddressToOffset(b, &s_depth); }   /* fits any mode */
         }
         tw = w; th = h; t_pitch = p; t_off = s_off; t_depth = s_depth; t_mem = s_mem;
         out_x = (u32)(ox + 0.5f); out_y = (u32)(oy + 0.5f);
@@ -578,6 +644,8 @@ static void set_const(rsxProgramConst *c, float *have, float a, float b, float c
 }
 
 static uint64_t draw_us, up_us, copy_us, verts;   /* profiling (draw_us, copy_us: in time-base ticks) */
+static uint32_t ring_waits;              /* draws that had to wait for the RSX to read the vertex ring, per log line */
+static uint64_t draw_tb_total;          /* gfx_draw's time-base ticks since start (per-frame records) */
 static GfxVertex *space;                /* handed out by gfx_vertex_space, not yet drawn */
 static uintptr_t space_zeroed;          /* the room's lines are zeroed up to here */
 static float rhw_k;
@@ -602,8 +670,9 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     u32 bytes = n * (u32)sizeof(GfxVertex), off;
     int id = s->tex > 0 && s->tex < MAX_TEX && tex[s->tex].mem ? s->tex : 0;
     const float *op = OPS[id && s->texop < 5 ? s->texop : 0];
-    if (!n || bytes > HALF) return;
-    if (ring_pos + bytes > HALF) { wait_label(); ring_pos = 0; }    /* the RSX has read everything */
+    if (!n) return;
+    if (bytes > HALF) { rt_resource("PS3: a draw larger than the vertex ring half was not drawn", n, HALF / (u32)sizeof(GfxVertex)); return; }
+    if (ring_pos + bytes > HALF) { ring_waits++; wait_label(); ring_pos = 0; }    /* the RSX has read everything */
     /* Near the command buffer's end, PSL1GHT's callback hands the buffer to the RSX by itself: the
      * SPUs' vertices have to be written by then. */
     if (thrash_vjob && v != space && gfx_rhw_hint) thrash_vertex_sync();   /* copied below */
@@ -698,27 +767,41 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
                        (off - ring_off) / (u32)sizeof(GfxVertex), n);
     pending = 1;
     draws++;
-    draw_us += tb_now() - p0;
+    { uint64_t d = tb_now() - p0; draw_us += d; draw_tb_total += d; }
 }
 
 /* Debug read-back: when USER/shot exists, the frame on screen is saved as USER/shot.bmp (24-bit,
  * half size, or full size when the file says "full"), read from the display buffer the TV gets, and
- * the trigger removed (tools/ps3/console.py gameshot fetches both away). */
+ * the trigger removed (tools/ps3/console.py gameshot fetches both away). "full@N" waits for race
+ * frame N (rt_race_frame: counted from the autopilot's start), so runs of two builds with the fixed
+ * clock capture the same frame (tools/ps3/bench.py --shot-frame). */
 #define SHOT_DIR "/dev_hdd0/game/NFS300001/USRDIR/USER/"
 static void maybe_shot(void) {
-    static uint32_t checked;
+    static uint32_t checked, want_frame, want_step;
     struct stat st;
     uint32_t w, h, row, x, y, now = plat_ticks_ms(), step = 2;
     uint8_t hdr[54], *line;
     FILE *f;
-    if (now - checked < 500) return;
-    checked = now;
-    if (stat(SHOT_DIR "shot", &st) != 0) return;
-    if (st.st_size > 0 && (f = fopen(SHOT_DIR "shot", "r"))) {  /* "full": full resolution, else half size */
-        if (fgetc(f) == 'f') step = 1;
-        fclose(f);
+    if (want_frame) {                   /* a request for one race frame: checked every frame */
+        if (rt_race_frame() != want_frame) return;
+        step = want_step; want_frame = 0;
+    } else {
+        char req[32] = {0};
+        if (now - checked < 500) return;
+        checked = now;
+        if (stat(SHOT_DIR "shot", &st) != 0) return;
+        if (st.st_size > 0 && (f = fopen(SHOT_DIR "shot", "r"))) {  /* "full": full resolution, else half size */
+            if (!fgets(req, sizeof req, f)) req[0] = 0;
+            fclose(f);
+        }
+        if (req[0] == 'f') step = 1;
+        sysLv2FsUnlink(SHOT_DIR "shot");    /* newlib unlink() does nothing here */
+        if (strchr(req, '@')) {
+            want_frame = (uint32_t)atoi(strchr(req, '@') + 1);
+            want_step = step;
+            if (want_frame) { rt_log("gfx: will save race frame %u", want_frame); return; }
+        }
     }
-    sysLv2FsUnlink(SHOT_DIR "shot");    /* newlib unlink() does nothing here */
     w = disp_w / step; h = disp_h / step; row = (w * 3 + 3) & ~3u;
     wait_label();
     f = fopen(SHOT_DIR "shot.bmp", "wb");
@@ -738,7 +821,7 @@ static void maybe_shot(void) {
     }
     free(line);
     fclose(f);
-    rt_log("gfx: frame %u saved to USER/shot.bmp", frames);
+    rt_log("gfx: frame %u (race frame %u) saved to USER/shot.bmp", frames, rt_race_frame());
 }
 
 static volatile int stop_req, stopped;
@@ -795,12 +878,15 @@ static void burn_frame(uint64_t work_us) {
 
 void gfx_present(int vsync) {
     uint32_t t0 = plat_ticks_ms();
+    uint64_t p_start = plat_ticks_us(), w_us = 0, gpu_us = 0;
+    static uint64_t draw_tb_last;
     {
-        uint64_t now = plat_ticks_us();
+        uint64_t now = p_start;
         u32 vb = flip_vb_shown;
         flip_vb_shown = 0;
         if (present_end_us) { rt_frame_stat(now - present_end_us, vb); burn_frame(now - present_end_us); }
     }
+    rt_det_frame();                     /* deterministic mode (USER/det): the frame's line in the log */
     if (thrash_vjob) thrash_vertex_sync();   /* the frame's vertices written before the flush */
     if (stop_req) park();
     maybe_shot();
@@ -810,18 +896,40 @@ void gfx_present(int vsync) {
      * anything after it (so the next copy never lands in the buffer on screen), then marks this
      * frame's ring half as read. The PPU goes on with the next frame in the other half, once the
      * RSX has finished the frame before this one. */
+    ts_stamp(ts_index(frames, 1));      /* the frame's draws are done */
     if (small) present_scaled(cur_fb);
     else if (aa_on) scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, color_off[cur_fb], pitch, 1, 1, disp_w, 0, disp_h);
     else copy_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, color_off[cur_fb], rt_off, 0, disp_h);
     gcmSetFlip(ctx, cur_fb);
     gcmSetWaitFlip(ctx);
+    ts_stamp(ts_index(frames, 2));      /* the frame is on screen */
     set_surface();
     scissor(sx0, sy0, sx1, sy1);
     fence[half] = label_val++;
     rsxSetWriteBackendLabel(ctx, 254, fence[half]);
+    ts_stamp(ts_index(frames + 1u, 0)); /* the next frame's first command */
+    ts_handover[frames % TS_RING] = sysGetSystemTime() * 1000ull;
     rsxFlushBuffer(ctx);
     half ^= 1;
-    if (fence[half]) wait_fence(fence[half]);
+    if (fence[half]) { uint64_t w0 = plat_ticks_us(); wait_fence(fence[half]); w_us = plat_ticks_us() - w0; }
+    if (frames >= 2) {                  /* the frame before this one has passed its fence: its stamps are in */
+        uint32_t f = frames - 1u;
+        uint64_t s0 = gcmGetTimeStamp(ts_index(f, 0)), s1 = gcmGetTimeStamp(ts_index(f, 1)), s2 = gcmGetTimeStamp(ts_index(f, 2));
+        uint64_t ho = ts_handover[f % TS_RING];
+        if (frames == 200) rt_log("gfx: RSX timestamps of frame %u: first command %llu, draws done %llu, flipped %llu; PPU hand-over %llu (ns)",
+                                  f, (unsigned long long)s0, (unsigned long long)s1, (unsigned long long)s2, (unsigned long long)ho);
+        /* The RSX clock and the PPU time base do not share a base (console: 1.56 s apart), so only
+         * differences between RSX stamps are used: scene = first command to last draw (includes any
+         * wait for the PPU to hand over more commands), to flip = last draw to on screen. The
+         * hand-over time is kept for the log line at frame 200 only. */
+        (void)ho;
+        if (s1 >= s0 && s2 >= s1 && s1 - s0 < 1000000000ull && s2 - s1 < 1000000000ull) {
+            ts_scene += s1 - s0;
+            ts_toflip += s2 - s1;
+            ts_n++;
+            gpu_us = (s1 - s0) / 1000u;
+        } else ts_bad++;
+    }
     ring_base = half * HALF;
     ring_pos = 0;
     cur_fb ^= 1;
@@ -830,12 +938,21 @@ void gfx_present(int vsync) {
         uint32_t now = plat_ticks_ms();
         rt_log("gfx: %u frames presented, %u draws; last 100 in %u ms, %u ms presenting, %u ms drawing (%u copying %u vertices), %u uploads %u ms", frames, draws,
                now - frames_t0, present_ms, (unsigned)(draw_us / (sysGetTimebaseFrequency() / 1000u)), (unsigned)(copy_us / (sysGetTimebaseFrequency() / 1000u)), (unsigned)verts, ups, (unsigned)(up_us / 1000));
+        rt_log("gfx: RSX a frame: scene %.2f ms (first command to last draw, an upper bound of drawing), last draw to on screen %.2f ms; %u frames timed, %u unusable; %u draws waited for the vertex ring",
+               ts_n ? ts_scene / 1e6 / ts_n : 0.0, ts_n ? ts_toflip / 1e6 / ts_n : 0.0, ts_n, ts_bad, ring_waits);
+        ts_scene = ts_backlog = ts_toflip = 0; ts_n = ts_bad = 0; ring_waits = 0;
         sched_stats();
         ps3_vjob_stats();
         if (thrash_vjob) rt_log("gfx: %u command-buffer callbacks, %u us waiting for the SPUs there", (unsigned)cb_syncs, (unsigned)(cb_sync_us / (sysGetTimebaseFrequency() / 1000000u)));
         cb_syncs = cb_sync_us = 0;
         draw_us = up_us = copy_us = verts = 0; ups = 0;
         frames_t0 = now; present_ms = 0;
+    }
+    {   /* the frame's record: time in this present, the part of it waiting for the fence, the previous
+         * frame's RSX scene time, and this frame's time in gfx_draw (time-base ticks to us) */
+        uint64_t tb = draw_tb_total, d = (tb - draw_tb_last) * 1000000ull / sysGetTimebaseFrequency();
+        draw_tb_last = tb;
+        rt_frame_record(plat_ticks_us() - p_start, w_us, gpu_us, 1, d);
     }
     present_end_us = plat_ticks_us();  /* the log lines above are not frame work */
     burn_last = gfx_smt_burn && (frames / 30u) & 1u;
@@ -861,7 +978,7 @@ int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels) {
             tex[i].w = w; tex[i].h = h; tex[i].levels = n;
             bytes = n > 1 ? level_offset(&tex[i], n) : p * h;
             m = rsxMemalign(128, bytes);
-            if (!m) { rt_log("gfx: out of RSX memory for a %ux%u texture", w, h); memset(&tex[i], 0, sizeof tex[i]); return 0; }
+            if (!m) { rt_resource("PS3: out of RSX memory for a texture (it will be missing)", w, h); memset(&tex[i], 0, sizeof tex[i]); return 0; }
             tex[i].mem = m; tex[i].pitch = p;
             rsxAddressToOffset(m, &tex[i].off);
             return i;

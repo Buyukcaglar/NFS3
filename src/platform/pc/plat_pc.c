@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sched.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -126,6 +127,14 @@ static void *start_tramp(void *p) {
 
 int plat_thread_start(void (*fn)(void *), void *arg, uint32_t stack_size);
 int plat_worker_start(void (*fn)(void *), void *arg, uint32_t stack_size) { return plat_thread_start(fn, arg, stack_size); }
+int plat_cpu_id(void) { return -1; }
+void plat_relax(void) { sched_yield(); }
+/* off on the PC (the helper spins while it waits); NFS3_SPLIT=1 turns it on to check split loops (native.c) */
+int plat_helper_start(void (*fn)(void *), void *arg, uint32_t stack_size) {
+    const char *e = getenv("NFS3_SPLIT");
+    if (!e || e[0] != '1') return -1;
+    return plat_thread_start(fn, arg, stack_size);
+}
 int plat_thread_start(void (*fn)(void *), void *arg, uint32_t stack_size) {
     pthread_t t;
     pthread_attr_t a;

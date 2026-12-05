@@ -1,7 +1,7 @@
 """Build the PS Vita port: compile the lifted code and runtime with VitaSDK's arm-vita-eabi-gcc, link,
 make eboot.bin (vita-elf-create, vita-make-fself) and param.sfo (vita-mksfoex).
 
-usage: python -I tools/vita/build_vita.py [--opt -O2] [--full [--data DIR]]
+usage: python -I tools/vita/build_vita.py [--opt -O3] [--full [--data DIR]]
   --data DIR   game folder for the full VPK (default _work/game; an edition: _work/editions/<name>/game)
 Needs _work/gen (tools/lifter/lift.py) and VitaSDK in _work/toolchain/vitasdk (snapshot 20261124.972.1 for
 Windows with the libvita2d, zlib and libpng packages; copied from the NFSSE port's build folder).
@@ -23,6 +23,8 @@ import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 WORK = os.path.join(ROOT, '_work')
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+import buildid  # noqa: E402
 SDK = os.environ.get('NFS3_VITASDK') or os.path.join(WORK, 'toolchain', 'vitasdk')   # or your own VitaSDK
 OUT = os.path.join(WORK, 'vita')
 
@@ -209,10 +211,21 @@ def embed_shaders():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--opt', default='-O2')
+    ap.add_argument('--opt', default='-O3')   # 2026-12-04: about 3.5 ms a frame faster than -O2, det-identical
+    ap.add_argument('--cflags', default='', help='extra compiler flags, e.g. -DX86_DET_TICKS for deterministic-mode captures (own object folder)')
+    ap.add_argument('--pgo', choices=('gen', 'use'), help='profile-guided optimisation: gen builds the instrumented eboot '
+                    '(it writes ux0:data/NFS3/pgo/*.gcda at race frame 3000); use compiles with the profile fetched to '
+                    '_work/vita/pgo (its own object folder each)')
+    ap.add_argument('--release', action='store_true', help='the release build: --pgo use with link-time optimisation '
+                    '(-flto=8; about 20 min). 2026-12-05: 1.6-2.7 ms a frame faster than -O3 at fixed clock, det-identical '
+                    '(docs/perf/ps3-vita-progress.md). The profile in _work/vita/pgo must come from the same lifted code')
     ap.add_argument('--full', action='store_true', help='also make nfs3_full.vpk, with the game files in it')
     ap.add_argument('--data', default=DEFAULT_DATA, help='game folder for --full (default: _work/game)')
     a = ap.parse_args()
+    if a.release:
+        a.pgo = 'use'
+        if not any(f.startswith('-flto') for f in a.cflags.split()):
+            a.cflags = (a.cflags + ' -flto=8').strip()
     if not os.path.isfile(os.path.join(a.data, 'nfs3.exe')):
         raise SystemExit('nfs3.exe not found in ' + a.data)
     # -ffp-contract=off: no fused multiply-add, the arithmetic stays the x86 program's
@@ -220,10 +233,22 @@ def main():
              '-ffp-contract=off', '-w', '-I' + os.path.join(ROOT, 'src', 'x86'), '-I' + os.path.join(ROOT, 'src', 'runtime'),
              '-I' + os.path.join(ROOT, 'src', 'thrash'), '-I' + os.path.join(ROOT, 'src', 'platform'),
              '-I' + os.path.join(ROOT, 'src', 'online'), '-I' + os.path.join(MBEDTLS, 'include'),
-             '-DMBEDTLS_USER_CONFIG_FILE="tls_config.h"']
+             '-DMBEDTLS_USER_CONFIG_FILE="tls_config.h"'] + a.cflags.split()
     gen_flags = ['-include', os.path.join(ROOT, 'src', 'x86', 'x86_trace.h')]
-    obj = os.path.join(OUT, 'obj' + a.opt.replace('-', '_'))
+    obj = os.path.join(OUT, 'obj' + a.opt.replace('-', '_') + ''.join('_' + f.lstrip('-').replace('=', '_') for f in a.cflags.split())
+                       + ('_pgo' + a.pgo if a.pgo else ''))
     os.makedirs(obj, exist_ok=True)
+    pgo_link = []
+    if a.pgo:   # profile names relative to the object folder: nfs3_001.gcda and so on, in both builds
+        prefix = '-fprofile-prefix-path=' + os.path.abspath(obj)   # Windows form, as GCC compares it
+        if a.pgo == 'gen':
+            flags += ['-fprofile-generate', '-fno-profile-reorder-functions', '-fno-profile-values', '-fprofile-info-section=gcov_info', '-fprofile-update=single', '-DNFS3_PGO_GEN', prefix]
+            pgo_link = ['-fprofile-generate']
+        else:
+            pdir = os.path.join(OUT, 'pgo')
+            if not glob.glob(os.path.join(pdir, '*.gcda')):
+                raise SystemExit('no profile in %s: run the --pgo gen build on the console first' % pdir)
+            flags += ['-fprofile-use=' + os.path.abspath(pdir), '-fno-profile-reorder-functions', '-fno-profile-values', '-fprofile-partial-training', prefix]
     gen = sorted(glob.glob(os.path.join(WORK, 'gen', 'nfs3_*.c')))
     if not gen:
         raise SystemExit('_work/gen is empty: run tools/lifter/lift.py first')
@@ -231,22 +256,55 @@ def main():
     if not tls:
         raise SystemExit('mbedTLS missing: run tools/fetch_deps.py first')
     srcs = gen + [os.path.join(ROOT, s) for s in SRCS] + [embed_shaders()] + tls
-    hdr_t = max(os.path.getmtime(h) for h in glob.glob(os.path.join(ROOT, 'src', '**', '*.h'), recursive=True))
-    hdr_t = max([hdr_t] + [os.path.getmtime(h) for h in glob.glob(os.path.join(WORK, 'gen', '*.h'))])
+    # Every object carries the signature of what it was built from (tools/buildid.py): compiler, flags,
+    # its source and all headers, by content. A flag or compiler change rebuilds; file times do not count.
+    gcc = tool('gcc')
+    comp = buildid.compiler_id(gcc, env())
+    headers = (glob.glob(os.path.join(ROOT, 'src', '**', '*.h'), recursive=True) + glob.glob(os.path.join(WORK, 'gen', '*.h')) +
+               glob.glob(os.path.join(MBEDTLS, 'include', '**', '*.h'), recursive=True))
+    sdk_headers = glob.glob(os.path.join(SDK, 'arm-vita-eabi', 'include', 'psp2', '**', '*.h'), recursive=True)
+    cache = buildid.Objects(comp, buildid.sha_files(headers, ROOT) + buildid.sha_files(sdk_headers, SDK))
+    lift = buildid.lifter_identity()
+    stamp = os.path.join(OUT, 'pgo', 'generated_sha256.txt')   # which lifted code the profile was taken from
+    if a.pgo == 'gen':
+        os.makedirs(os.path.dirname(stamp), exist_ok=True)
+        open(stamp, 'w').write(lift['generated_sha256'] + '\n')
+    elif a.pgo == 'use':
+        have = open(stamp).read().strip() if os.path.exists(stamp) else None
+        if have != lift['generated_sha256']:
+            msg = ('the profile in %s was taken from other lifted code (%s, now %s): run the --pgo gen build and its '
+                   'profile race again' % (os.path.dirname(stamp), have and have[:12], lift['generated_sha256'][:12]))
+            if a.release:
+                raise SystemExit(msg)
+            print('warning: ' + msg)
+    link_flags = ['-mcpu=cortex-a9', '-mfpu=neon', '-mthumb', '-Wl,-q', '-Wl,--gc-sections']
+    link_flags += pgo_link
+    lto = [f for f in a.cflags.split() if f.startswith('-flto')]
+    if lto:   # link-time optimisation: the link compiles, so it takes the level and the LTO flags too
+        link_flags += [a.opt] + lto
+    ident, git = buildid.build_id('vita', buildid.sha_bytes('\0'.join([comp['version']] + flags + gen_flags + link_flags + LIBS).encode()),
+                                  lift['generated_sha256'])
+    idc = os.path.join(OUT, 'build_id.c')
+    buildid.build_id_c(idc, ident)
+    srcs.append(idc)
     jobs, objs = [], []
     for s in srcs:
         o = os.path.join(obj, ('mbed_' if s in tls else '') + os.path.basename(s)[:-2] + '.o')
         objs.append(o)
-        if not os.path.exists(o) or os.path.getmtime(o) < max(os.path.getmtime(s), hdr_t):
-            jobs.append((s, o))
-    gcc = tool('gcc')
+        sig = cache.signature(s, flags + (gen_flags if s in gen else []))
+        if not cache.current(o, sig):
+            buildid.Objects.stale(o)
+            jobs.append((s, o, sig))
     fails = 0
 
-    def comp(j):
+    def compile_one(j):
         extra = gen_flags if j[0] in gen else []
-        return run([gcc] + flags + extra + ['-c', j[0], '-o', j[1]])
+        rc = run([gcc] + flags + extra + ['-c', j[0], '-o', j[1]])
+        if not rc:
+            buildid.Objects.done(j[1], j[2])
+        return rc
     with cf.ThreadPoolExecutor(max_workers=os.cpu_count()) as ex:
-        for (s, o), rc in zip(jobs, ex.map(comp, jobs)):
+        for (s, o, sig), rc in zip(jobs, ex.map(compile_one, jobs)):
             if rc:
                 fails += 1
                 print('compile failed:', s)
@@ -256,7 +314,7 @@ def main():
     rsp = os.path.join(OUT, 'objs.rsp')
     with open(rsp, 'w') as f:
         f.write('\n'.join('"%s"' % o.replace('\\', '/') for o in objs))
-    link = [gcc, '-mcpu=cortex-a9', '-mfpu=neon', '-mthumb', '-Wl,-q', '-Wl,--gc-sections', '-o', elf, '@' + rsp]
+    link = [gcc] + link_flags + ['-o', elf, '@' + rsp]
     if run(link + LIBS):
         raise SystemExit('link failed')
     print('built %s (%d compiled)' % (elf, len(jobs)))
@@ -280,6 +338,14 @@ def main():
             '-d', 'ATTRIBUTE2=12', TITLE, sfo]):
         raise SystemExit('vita-mksfoex failed')
     print('made %s (%.1f MB), %s' % (eboot, os.path.getsize(eboot) / 1048576, sfo))
+    print('build id: ' + ident)
+    buildid.write_manifest(os.path.join(OUT, 'build_manifest.json'), {
+        'build_id': ident, 'platform': 'vita', 'git': git, 'compiler': comp, 'linker': buildid.tool_version([tool('ld')], env()),
+        'flags': [f.replace(ROOT, '.') for f in flags], 'generated_code_flags': [f.replace(ROOT, '.') for f in gen_flags],
+        'link_flags': link_flags, 'libs': LIBS, 'object_folder': os.path.relpath(obj, ROOT), 'objects': len(objs), 'compiled_now': len(jobs),
+        'lifter': lift, 'guest': buildid.guest_identity(a.data),
+        'embedded_shaders': buildid.outputs(sorted(glob.glob(os.path.join(OUT, 'shaders', '*.gxp')))),
+        'outputs': buildid.outputs([elf, eboot, sfo])})
     make_vpk(eboot, sfo, os.path.join(OUT, 'nfs3_update.vpk'))
     if a.full:
         make_vpk(eboot, sfo, os.path.join(OUT, 'nfs3_full.vpk'), full=True, data=a.data)

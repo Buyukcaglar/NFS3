@@ -19,17 +19,25 @@ void *plat_alloc_arena(uint32_t size) {
     return (void *)(uintptr_t)addr;
 }
 
-uint32_t plat_ticks_ms(void) { return (uint32_t)(sysGetSystemTime() / 1000); }
+/* deterministic mode (core.c; USER/det): the clocks are virtual, and a sleep moves the clock instead */
+extern int x86_det;
+extern uint64_t rt_det_us;
+
+uint32_t plat_ticks_ms(void) { return x86_det ? (uint32_t)(rt_det_us / 1000u) : (uint32_t)(sysGetSystemTime() / 1000); }
 /* the PPU time base: a register read, cheap enough for the scheduler's time slices (sched.c) */
 uint64_t plat_ticks_us(void) {
     static u64 freq;
     u64 tb;
+    if (x86_det) return rt_det_us;
     if (!freq) freq = sysGetTimebaseFrequency();
     asm volatile("1: mftb %0; cmpwi 7,%0,0; beq- 7,1b" : "=r"(tb) : : "cr7");   /* low word 0: read again (Cell erratum) */
     return tb / (freq / 1000000u);
 }
 
-void plat_sleep_ms(uint32_t ms) { usleep(ms * 1000u); }
+void plat_sleep_ms(uint32_t ms) {
+    if (x86_det) { rt_det_us += (uint64_t)ms * 1000u; return; }
+    usleep(ms * 1000u);
+}
 
 int plat_mkdir(const char *path) { return mkdir(path, 0777); }
 
@@ -106,3 +114,7 @@ int plat_worker_start(void (*fn)(void *), void *arg, uint32_t stack_size) {
     sys_ppu_thread_t t;
     return sysThreadCreate(&t, fn, arg, 1500, stack_size, 0, (char *)"worker");
 }
+
+int plat_helper_start(void (*fn)(void *), void *arg, uint32_t stack_size) { (void)fn; (void)arg; (void)stack_size; return -1; }
+int plat_cpu_id(void) { return -1; }
+void plat_relax(void) { }

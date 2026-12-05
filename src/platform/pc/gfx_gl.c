@@ -335,7 +335,15 @@ static void maybe_shot(void) {
     static uint32_t frame;
     const char *e = getenv("NFS3_SHOT");
     frame++;
-    if (frame % 300 == 0) rt_log("gfx: %u frames presented", frame);
+    if (frame % 300 == 0) {
+        extern uint64_t native_split_calls, native_split_points, native_whole_points, native_split_back, native_split_busy;   /* native.c */
+        rt_log("gfx: %u frames presented", frame);
+        if (native_split_calls)
+            rt_log("native split: %u calls, %u points on two cores, %u on one; helper parts taken back %u, helper busy %u (last 300 frames)",
+                   (unsigned)native_split_calls, (unsigned)native_split_points, (unsigned)native_whole_points,
+                   (unsigned)native_split_back, (unsigned)native_split_busy);
+        native_split_calls = native_split_points = native_whole_points = native_split_back = native_split_busy = 0;
+    }
     static uint32_t t0, done;           /* entries ending in s are seconds after the first frame */
     uint32_t now = SDL_GetTicks(), i = 0;
     if (frame == 1) t0 = now;
@@ -588,7 +596,8 @@ void gfx_present(int vsync) {
     Cmd *c = cmd(C_PRESENT);
     static uint32_t n;
     static uint64_t present_end_us;
-    if (present_end_us) rt_frame_stat(plat_ticks_us() - present_end_us, 0);
+    uint64_t p_start = plat_ticks_us();
+    if (present_end_us) rt_frame_stat(p_start - present_end_us, 0);
     rt_det_frame();
     if ((rt_prof_on() || rt_prof_timers_on()) && ++n % 100 == 0) sched_stats();     /* with --prof, as the consoles log it */
     c->i[0] = vsync;
@@ -596,9 +605,14 @@ void gfx_present(int vsync) {
     G.frames_queued++;
     SDL_UnlockMutex(G.m);
     push(c);
-    SDL_LockMutex(G.m);
-    while (G.frames_queued > 1) SDL_CondWait(G.frame_cv, G.m);     /* at most one frame in flight */
-    SDL_UnlockMutex(G.m);
+    {
+        uint64_t w0 = plat_ticks_us(), w1;
+        SDL_LockMutex(G.m);
+        while (G.frames_queued > 1) SDL_CondWait(G.frame_cv, G.m);     /* at most one frame in flight */
+        SDL_UnlockMutex(G.m);
+        w1 = plat_ticks_us();
+        rt_frame_record(w1 - p_start, w1 - w0, 0, 0, 0);    /* PC: no GPU or display timing; the wait is for the render thread */
+    }
     present_end_us = plat_ticks_us();
 }
 

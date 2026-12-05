@@ -71,6 +71,16 @@ static uint32_t *rt_mem;                 /* the game's render target, W x H word
 static SceGxmColorSurface rt_surf;
 static SceGxmTexture rt_tex;
 static SceGxmDepthStencilSurface ds_first, ds_cont, ds_none;
+/* T2.V2 candidate: ds_first without the depth store. A race frame is one scene and nothing reads its
+ * depth after the present, so storing it (4x: 8 MB a frame) is wasted. But a scene that is ended in
+ * the middle of a frame (gpu_idle: a lock, a full vertex pool) needs its depth stored for the next
+ * scene. The store can only be chosen when a scene begins, so: no store only after 8 frames in a row
+ * without a split; a frame that splits after a scene without the store is counted (depth_lost, logged
+ * as a resource event) and the following 8 frames store again. Default since 2026-12-04: byte-identical
+ * deterministic-mode capture, no frame lost depth; the graphics A/B's OLD half (USER/ab) stores. */
+static SceGxmDepthStencilSurface ds_nostore;
+static uint32_t frames_unsplit, depth_lost, depth_skipped;
+static int scene_nostore;
 /* gfx_target: the surface drawn to, TW x TH. The render target above, or for a mode smaller than the
  * display (the 640x480 menus) a surface of its own (sm_*), which each present draws scaled into the
  * display buffer at (out_x, out_y, out_w, out_h) with bilinear filtering. */
@@ -181,6 +191,7 @@ static void free_done(void) {
 }
 static void defer_free(uint32_t off) {
     if (ndeferred < MAX_TEX) { deferred[ndeferred] = off; deferred_ep[ndeferred++] = epoch; }
+    else rt_resource("Vita: deferred texture frees full, a texture block is not returned to the pool", off, ndeferred);
 }
 
 /* ---- shaders ------------------------------------------------------------------------- */
@@ -232,6 +243,7 @@ static SceShaccCgSourceFile *open_cb(const char *name, const SceShaccCgSourceLoc
 static void release_cb(const SceShaccCgSourceFile *f, const SceShaccCgCompileOptions *o) { (void)f; (void)o; }
 static void *shacc_malloc(unsigned int n) { return malloc(n); }
 
+static uint32_t shacc_size;              /* the compiler module's file size: its identity in the log */
 static int shacc_load(void) {
     static int state;                    /* 0 not tried, 1 loaded, -1 missing */
     static const char *paths[] = {"ur0:data/libshacccg.suprx", "ur0:data/external/libshacccg.suprx"};
@@ -241,8 +253,10 @@ static int shacc_load(void) {
     for (i = 0; i < sizeof paths / sizeof paths[0]; i++) {
         int st = 0;
         if (sceKernelLoadStartModule(paths[i], 0, NULL, 0, NULL, &st) >= 0) {
+            struct stat fs;
             sceShaccCgSetDefaultAllocator(shacc_malloc, free);
-            rt_log("gfx: shader compiler loaded from %s", paths[i]);
+            if (stat(paths[i], &fs) == 0) shacc_size = (uint32_t)fs.st_size;
+            rt_log("gfx: shader compiler loaded from %s (%u bytes)", paths[i], (unsigned)shacc_size);
             state = 1;
             break;
         }
@@ -251,6 +265,15 @@ static int shacc_load(void) {
     return state > 0;
 }
 
+/* The compile options are part of a program's identity: they go into its cache key (program below)
+ * with the source and the macro, so changing one never picks up a GXP compiled with the other. */
+#define SHACC_FX 1
+#define SHACC_OPT 3
+#define SHACC_FASTMATH 1
+#define SHACC_FASTINT 1
+#define SHACC_STR_(x) #x
+#define SHACC_STR(x) SHACC_STR_(x)
+#define SHACC_KEY "|shacccg fx" SHACC_STR(SHACC_FX) " O" SHACC_STR(SHACC_OPT) " fastmath" SHACC_STR(SHACC_FASTMATH) " fastint" SHACC_STR(SHACC_FASTINT)
 static void *compile(const char *src, int frag, const char *macro, unsigned *size) {
     SceShaccCgCompileOptions o;
     SceShaccCgCallbackList cb;
@@ -266,10 +289,10 @@ static void *compile(const char *src, int frag, const char *macro, unsigned *siz
     o.macroDefinitionCount = macro ? 1 : 0;
     o.macroDefinitions = macro ? &macro : NULL;
     o.locale = SCE_SHACCCG_ENGLISH;
-    o.useFx = 1;
-    o.optimizationLevel = 3;
-    o.useFastmath = 1;
-    o.useFastint = 1;
+    o.useFx = SHACC_FX;
+    o.optimizationLevel = SHACC_OPT;
+    o.useFastmath = SHACC_FASTMATH;
+    o.useFastint = SHACC_FASTINT;
     o.warningLevel = 1;
     sceShaccCgInitializeCallbackList(&cb, SCE_SHACCCG_TRIVIAL);
     cb.openFile = open_cb;
@@ -298,9 +321,16 @@ static const SceGxmProgram *program(const char *name, const char *src, int frag,
     FILE *f;
     for (p = src; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
     for (p = macro ? macro : ""; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    for (p = SHACC_KEY; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;     /* the compile options */
     snprintf(file, sizeof file, "%s-%08x.gxp", name, (unsigned)h);
     for (i = 0; gxp_embedded[i].name; i++)
-        if (!strcmp(gxp_embedded[i].name, file)) { rt_log("gfx: %s built in", file); return (const SceGxmProgram *)gxp_embedded[i].data; }
+        if (!strcmp(gxp_embedded[i].name, file)) { rt_log("gfx: %s built in (%u bytes)", file, gxp_embedded[i].size); return (const SceGxmProgram *)gxp_embedded[i].data; }
+    {   /* a built-in program of this name with another key was made from other sources or options */
+        size_t nl = strlen(name);
+        for (i = 0; gxp_embedded[i].name; i++)
+            if (!strncmp(gxp_embedded[i].name, name, nl) && gxp_embedded[i].name[nl] == '-')
+                rt_log("gfx: built-in %s does not match this build's source and options (%s): not used", gxp_embedded[i].name, file);
+    }
     snprintf(path, sizeof path, SHADER_DIR "/%s", file);
     if ((f = fopen(path, "rb")) != NULL) {
         fseek(f, 0, SEEK_END);
@@ -309,7 +339,7 @@ static const SceGxmProgram *program(const char *name, const char *src, int frag,
         data = memalign(16, size);
         if (fread(data, 1, size, f) != size) { free(data); data = NULL; }
         fclose(f);
-        if (data && sceGxmProgramCheck((const SceGxmProgram *)data) == 0) { rt_log("gfx: %s from the cache", file); return (const SceGxmProgram *)data; }
+        if (data && sceGxmProgramCheck((const SceGxmProgram *)data) == 0) { rt_log("gfx: %s from the cache (%u bytes)", file, size); return (const SceGxmProgram *)data; }
         free(data);
         data = NULL;
     }
@@ -318,7 +348,7 @@ static const SceGxmProgram *program(const char *name, const char *src, int frag,
     if (sceGxmProgramCheck((const SceGxmProgram *)data) != 0) { rt_log("gfx: %s: not a valid program", file); return NULL; }
     mkdir(SHADER_DIR, 0777);
     if ((f = fopen(path, "wb")) != NULL) { fwrite(data, 1, size, f); fclose(f); }
-    rt_log("gfx: %s compiled (%u bytes) and cached", file, size);
+    rt_log("gfx: %s compiled (%u bytes; options%s; compiler %u bytes) and cached", file, size, SHACC_KEY, (unsigned)shacc_size);
     return (const SceGxmProgram *)data;
 }
 
@@ -357,10 +387,24 @@ static SceGxmFragmentProgram *fprog(int atest, int blend, int mask) {
 }
 
 /* ---- display --------------------------------------------------------------------------- */
-typedef struct { void *addr; } DispData;
+/* The display queue calls disp_cb for each frame in order, once the GPU has finished drawing into its
+ * buffer; the callback then waits for the vertical blank. Two things are measured here, on the queue's
+ * own thread, and read by the game thread (one writer, one reader; an entry is complete before the count
+ * that publishes it moves):
+ *   the time the callback was entered: the frame was finished by then (no later; it can have been
+ *   finished earlier and held behind the previous frame's vertical blank);
+ *   the vertical blank count at which the frame went on screen (rt_flip_event: the display's cadence). */
+typedef struct { void *addr; uint32_t id; } DispData;
+#define CBQ 16u
+static struct { uint32_t id; uint64_t us; } cb_q[CBQ];
+static volatile uint32_t cb_w;
 static void disp_cb(const void *data) {
     const DispData *d = (const DispData *)data;
     SceDisplayFrameBuf fb;
+    uint32_t w = cb_w;
+    cb_q[w % CBQ].id = d->id; cb_q[w % CBQ].us = plat_ticks_us();
+    __sync_synchronize();
+    cb_w = w + 1u;
     memset(&fb, 0, sizeof fb);
     fb.size = sizeof fb;
     fb.base = d->addr;
@@ -370,6 +414,7 @@ static void disp_cb(const void *data) {
     fb.height = H;
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
     sceDisplayWaitVblankStart();
+    rt_flip_event((uint32_t)sceDisplayGetVcount(), plat_ticks_us());
 }
 
 static void *patcher_host_alloc(void *user, SceSize n) { (void)user; return malloc(n); }
@@ -379,8 +424,14 @@ static void patcher_host_free(void *user, void *m) { (void)user; free(m); }
 static struct {
     int valid, fp_a, fp_b, fp_m, tex, linear, addr, dfunc, dwrite;
     SceGxmFragmentProgram *fp;
+    /* T1.1 candidate (uniform reuse, see put): the uniform values now in the reserved default buffers */
+    int vu_ok, fu_ok;
+    SceGxmFragmentProgram *fu_fp;
+    float vu[4], fu[16];
 } cur;
-static int vx0, vy0, vx1, vy1;           /* the game's viewport */
+static uint32_t uni_set, uni_kept;       /* uniform buffers reserved and written / kept, per log line */
+static int vx0, vy0, vx1, vy1;           /* the game's viewport, as the renderer has it */
+static int gvx0, gvy0, gvx1, gvy1;       /* the same as the game thread set it (gfx_viewport_note) */
 static int clip_none;                    /* the viewport is empty: draw nothing */
 
 static void region(int x0, int y0, int x1, int y1) {
@@ -405,14 +456,23 @@ static void begin_rt(void) {
     if (scene_open) return;
     scenes++;
     if (small) sceGxmBeginScene(ctx, 0, sm_rtgt, NULL, NULL, NULL, &sm_surf, frame_split ? &sm_cont : &sm_first);
-    else sceGxmBeginScene(ctx, 0, rtgt, NULL, NULL, NULL, &rt_surf, frame_split ? &ds_cont : &ds_first);
+    else {
+        scene_nostore = !frame_split && !rt_ab_old && frames_unsplit >= 8;
+        sceGxmBeginScene(ctx, 0, rtgt, NULL, NULL, NULL, &rt_surf, frame_split ? &ds_cont : scene_nostore ? &ds_nostore : &ds_first);
+        if (scene_nostore) depth_skipped++;
+    }
     scene_open = 1;
     scene_state((float)TW, (float)TH);
     region(vx0, vy0, vx1, vy1);
 }
 
 static void gpu_idle(void) {             /* end the open scene and wait for all GPU work */
-    if (scene_open) { sceGxmEndScene(ctx, NULL, NULL); scene_open = 0; frame_split = 1; }
+    if (scene_open) {
+        sceGxmEndScene(ctx, NULL, NULL); scene_open = 0; frame_split = 1;
+        if (scene_nostore) { depth_lost++; rt_resource("Vita: a frame split after a scene that did not store its depth (A/B candidate)", depth_lost, 0); }
+        scene_nostore = 0;
+    }
+    frames_unsplit = 0;
     sceGxmFinish(ctx);
     done = epoch;
     epoch++;                             /* what is bound from here on is newer than done */
@@ -432,23 +492,71 @@ static void *vtx(uint32_t bytes) {
 static uint32_t frames, draws, frames_t0, present_ms;
 static uint64_t wait_us;                 /* presenting time spent waiting for the GPU */
 
-/* GPU probe: a low-priority thread watches the frame notification and notes when each frame
- * finishes; with the time each frame was handed over, that gives the GPU's time per frame (the
- * part after hand-over: fragment work, the bulk of it on this tile-based GPU). */
+/* GPU time after hand-over. Every presented frame has an id (pres_id, one per present; the epoch
+ * counter is not one: gpu_idle advances it inside a frame) and the time its last scene was handed to
+ * the GPU. When it was finished comes from one of two sources:
+ *   the display queue (always, free): the entry of the frame's display callback, an upper bound;
+ *   the GPU probe (USER/gpuprobe, kept until removed): a low-priority thread that polls the frame
+ *   notification every 200 us and stamps each change. Finer, but it wakes 5,000 times a second, so it
+ *   is a measuring aid and not part of normal play.
+ * Either way the figure is "hand-over (or the previous frame's completion, when later) to completion":
+ * the fragment work, the bulk of it on this tile-based GPU. Vertex work the GPU did during the frame is
+ * not in it, so it is not the whole GPU time. Frames whose completion was not observed are counted. */
 #define PROBE 16u
-static volatile uint64_t probe_sub[PROBE], probe_done[PROBE];
+static struct { uint32_t epoch; uint64_t sub; } pres[PROBE];   /* by pres_id % PROBE */
+static uint32_t pres_id = 1, gpu_next = 1;                    /* next id to present; next id to account */
+static uint64_t gpu_prev_done;
+static uint64_t probe_done[PROBE];      /* by epoch % PROBE; an entry is written before probe_seen reaches it */
 static volatile uint32_t probe_seen;
-static uint64_t gpu_us; static uint32_t gpu_n, gpu_last;
+static int probe_on;
+static uint64_t gpu_us; static uint32_t gpu_n, gpu_missed, cb_r;
+static uint64_t cb_done[PROBE];          /* by pres_id % PROBE: the display callback's entry */
+static uint32_t cb_done_id[PROBE];
 static int probe_loop(SceSize args, void *argp) {
     (void)args; (void)argp;
     for (;;) {
-        uint32_t v = *note.address;
-        while (probe_seen != v) { probe_seen++; probe_done[probe_seen % PROBE] = plat_ticks_us(); }
+        uint32_t v = *note.address, s = probe_seen;
+        if (s != v) {
+            uint64_t now = plat_ticks_us();
+            while (s != v) { s++; probe_done[s % PROBE] = now; }
+            __sync_synchronize();
+            probe_seen = v;
+        }
         sceKernelDelayThread(200);
     }
     return 0;
 }
-static uint64_t draw_us, up_us;
+/* the frames finished since last time (game thread, once a present) */
+static void gpu_account(void) {
+    uint32_t w = cb_w, seen = probe_seen;
+    if (w - cb_r > CBQ) cb_r = w - CBQ;             /* overrun: the older entries are gone (their frames count as missed) */
+    for (; cb_r != w; cb_r++) {
+        uint32_t id = cb_q[cb_r % CBQ].id;
+        cb_done[id % PROBE] = cb_q[cb_r % CBQ].us; cb_done_id[id % PROBE] = id;
+    }
+    while (gpu_next < pres_id) {
+        uint32_t f = gpu_next, ep = pres[f % PROBE].epoch;
+        uint64_t start = pres[f % PROBE].sub, end;
+        if (pres_id - f >= PROBE) { gpu_missed++; gpu_next++; gpu_prev_done = 0; continue; }   /* its entry was reused */
+        if (probe_on) {
+            if ((int32_t)(seen - ep) < 0) break;    /* not finished yet */
+            if (seen - ep >= PROBE) { gpu_missed++; gpu_next++; gpu_prev_done = 0; continue; }
+            end = probe_done[ep % PROBE];
+        } else {
+            if (cb_done_id[f % PROBE] != f) {
+                if (cb_r && (int32_t)(cb_q[(cb_r - 1u) % CBQ].id - f) > 0) { gpu_missed++; gpu_next++; gpu_prev_done = 0; continue; }
+                break;                              /* its callback has not run yet */
+            }
+            end = cb_done[f % PROBE];
+        }
+        if (gpu_prev_done > start) start = gpu_prev_done;
+        gpu_prev_done = end;
+        if (end > start && end - start < 500000u) { gpu_us += end - start; gpu_n++; rt_frame_gpu(pres_id - 1u - f, end - start); }
+        gpu_next++;
+    }
+}
+static int draw_time_off;                /* USER/nodrawtime: see gfx_draw */
+static uint64_t draw_us, up_us, draw_all;    /* draw_all: gfx_draw's time since start (per-frame records) */
 static uint32_t ups;
 static void self_test(void);
 
@@ -484,6 +592,8 @@ void gfx_open(uint32_t *width, uint32_t *height) {
 
     if (rt_cfg_int("antialias", 4) >= 2) msaa = SCE_GXM_MULTISAMPLE_4X;
     rt_log("gfx: anti-aliasing %dx", msaa == SCE_GXM_MULTISAMPLE_4X ? 4 : 1);
+    rt_log("quality: display %ux%u; antialias requested %d, effective %dx; mipmaps %d (trilinear); anisotropy not available on this GPU",
+           W, H, rt_cfg_int("antialias", 4), msaa == SCE_GXM_MULTISAMPLE_4X ? 4 : 1, rt_cfg_int("mipmaps", 1));
     memset(&rp, 0, sizeof rp);
     rp.width = W; rp.height = H; rp.scenesPerFrame = 4;
     rp.multisampleMode = msaa;
@@ -516,6 +626,8 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     sceGxmDepthStencilSurfaceSetForceStoreMode(&ds_first, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
     sceGxmDepthStencilSurfaceSetForceStoreMode(&ds_cont, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
     sceGxmDepthStencilSurfaceSetForceLoadMode(&ds_cont, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+    ds_nostore = ds_first;
+    sceGxmDepthStencilSurfaceSetForceStoreMode(&ds_nostore, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
 
     indices = (uint16_t *)gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, MAX_IDX * 2, SCE_GXM_MEMORY_ATTRIB_READ);
     for (i = 0; i < (int)MAX_IDX; i++) indices[i] = (uint16_t)i;
@@ -523,9 +635,15 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     note.address = sceGxmGetNotificationRegion();
     note.value = 0;
     *note.address = 0;
-    {
-        SceUID t = sceKernelCreateThread("nfs3_gpuprobe", probe_loop, 0x10000100 + 30, 0x1000, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
-        if (t >= 0) sceKernelStartThread(t, 0, NULL);
+    {   /* the polling GPU probe only when asked for (USER/gpuprobe): see gpu_account */
+        struct stat pst;
+        if (stat(USER_DIR "gpuprobe", &pst) == 0) {
+            SceUID t = sceKernelCreateThread("nfs3_gpuprobe", probe_loop, 0x10000100 + 30, 0x1000, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
+            if (t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0) probe_on = 1;
+        }
+        draw_time_off = stat(USER_DIR "nodrawtime", &pst) == 0;
+        if (draw_time_off) rt_log("gfx: per-draw timing off (USER/nodrawtime)");
+        rt_log("gfx: GPU completion times from %s", probe_on ? "the polling probe (USER/gpuprobe: 200 us)" : "the display queue (no polling)");
     }
     tpool = (uint8_t *)gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, TEXPOOL, SCE_GXM_MEMORY_ATTRIB_READ);
     nblk = 1; blk[0].off = 0; blk[0].size = TEXPOOL; blk[0].used = 0;
@@ -625,20 +743,40 @@ static void put(int atest, int blend, int mask, int id, const GfxState *s, int d
         if (id > 0) tex[id].used = epoch;
     }
     cur.dfunc = dfunc; cur.dwrite = dwrite; cur.valid = 1;
-    sceGxmReserveVertexDefaultUniformBuffer(ctx, &ub);
-    sceGxmSetUniformDataF(ub, u_scale, 0, 4, sc);
-    fl[0] = s && s->specular ? 1.0f : 0.0f; fl[1] = s && s->fog ? 1.0f : 0.0f; fl[2] = fl[3] = 0;
-    if (s) { fog[0] = ((s->fog_color >> 16) & 255) / 255.0f; fog[1] = ((s->fog_color >> 8) & 255) / 255.0f; fog[2] = (s->fog_color & 255) / 255.0f; }
-    else fog[0] = fog[1] = fog[2] = 0;
-    fog[3] = 1;
-    sceGxmReserveFragmentDefaultUniformBuffer(ctx, &ub);
-    if (u_op[pi]) sceGxmSetUniformDataF(ub, u_op[pi], 0, 4, op);
-    if (u_fl[pi]) sceGxmSetUniformDataF(ub, u_fl[pi], 0, 4, fl);
-    if (u_fog[pi]) sceGxmSetUniformDataF(ub, u_fog[pi], 0, 4, fog);
-    if (atest && u_at[pi]) {
-        unsigned f = s->alpha_func & 7u;
-        at[0] = (float)s->alpha_ref; at[1] = (f & 1) ? 1.0f : 0.0f; at[2] = (f & 2) ? 1.0f : 0.0f; at[3] = (f & 4) ? 1.0f : 0.0f;
-        sceGxmSetUniformDataF(ub, u_at[pi], 0, 4, at);
+    /* Uniforms. Every draw used to reserve both default uniform buffers and write them again, though
+     * runs of draws share the same values (the scale only changes with the viewport; operator, flags,
+     * fog and alpha test change with the material). T1.1 candidate: keep the reserved buffers while
+     * the values and the fragment program are the same; a scene start (scene_state) forgets them.
+     * Default since 2026-12-04 (byte-identical deterministic-mode capture on the Vita); off in the
+     * graphics A/B's OLD half (USER/ab), for measuring. */
+    {
+        int reuse = !rt_ab_old;
+        float key[16];
+        fl[0] = s && s->specular ? 1.0f : 0.0f; fl[1] = s && s->fog ? 1.0f : 0.0f; fl[2] = fl[3] = 0;
+        if (s) { fog[0] = ((s->fog_color >> 16) & 255) / 255.0f; fog[1] = ((s->fog_color >> 8) & 255) / 255.0f; fog[2] = (s->fog_color & 255) / 255.0f; }
+        else fog[0] = fog[1] = fog[2] = 0;
+        fog[3] = 1;
+        at[0] = at[1] = at[2] = at[3] = 0;
+        if (atest && u_at[pi]) {
+            unsigned f = s->alpha_func & 7u;
+            at[0] = (float)s->alpha_ref; at[1] = (f & 1) ? 1.0f : 0.0f; at[2] = (f & 2) ? 1.0f : 0.0f; at[3] = (f & 4) ? 1.0f : 0.0f;
+        }
+        memcpy(key, op, 16); memcpy(key + 4, fl, 16); memcpy(key + 8, fog, 16); memcpy(key + 12, at, 16);
+        if (reuse && cur.vu_ok && !memcmp(cur.vu, sc, 16)) uni_kept++;
+        else {
+            sceGxmReserveVertexDefaultUniformBuffer(ctx, &ub);
+            sceGxmSetUniformDataF(ub, u_scale, 0, 4, sc);
+            memcpy(cur.vu, sc, 16); cur.vu_ok = 1; uni_set++;
+        }
+        if (reuse && cur.fu_ok && cur.fu_fp == fp && !memcmp(cur.fu, key, 64)) uni_kept++;
+        else {
+            sceGxmReserveFragmentDefaultUniformBuffer(ctx, &ub);
+            if (u_op[pi]) sceGxmSetUniformDataF(ub, u_op[pi], 0, 4, op);
+            if (u_fl[pi]) sceGxmSetUniformDataF(ub, u_fl[pi], 0, 4, fl);
+            if (u_fog[pi]) sceGxmSetUniformDataF(ub, u_fog[pi], 0, 4, fog);
+            if (atest && u_at[pi]) sceGxmSetUniformDataF(ub, u_at[pi], 0, 4, at);
+            memcpy(cur.fu, key, 64); cur.fu_fp = fp; cur.fu_ok = 1; uni_set++;
+        }
     }
     for (i = 0; i < n; i += MAX_IDX) {
         uint32_t k = n - i < MAX_IDX ? n - i : MAX_IDX;
@@ -701,14 +839,15 @@ static int clip_edge(GfxVertex *out, const GfxVertex *p, int k, int axis, float 
 static const GfxVertex *guard_clip(const GfxVertex *v, uint32_t *n) {
     float x0 = vx0 - GUARD, y0 = vy0 - GUARD, x1 = vx1 + GUARD, y1 = vy1 + GUARD;
     uint32_t i, j, m = 0;
+    if (guard_off) return v;             /* the GPU keeps such triangles (start-up probe): nothing to look for */
     for (i = 0; i < *n; i++)
         if (v[i].x < x0 || v[i].x > x1 || v[i].y < y0 || v[i].y > y1) break;
-    if (i == *n || guard_off) return v;
+    if (i == *n) return v;
     if (ccap < *n * 5) {                 /* a triangle cut by four edges is a heptagon: 5 triangles */
         free(cbuf);
         ccap = *n * 5 < 4096 ? 4096 : *n * 5;
         cbuf = (GfxVertex *)malloc(ccap * sizeof(GfxVertex));
-        if (!cbuf) { ccap = 0; return v; }
+        if (!cbuf) { ccap = 0; rt_resource("Vita: no memory for the guard-band clip, triangles sent unclipped", *n, 0); return v; }
     }
     for (i = 0; i < *n; i += 3) {
         GfxVertex pa[8], pb[8];
@@ -739,8 +878,11 @@ static const GfxVertex *guard_clip(const GfxVertex *v, uint32_t *n) {
 GfxVertex *gfx_vertex_space(uint32_t n) { (void)n; return NULL; }   /* gfx.h: draws are copied */
 void gfx_vertex_touch(GfxVertex *v, uint32_t n) { (void)v; (void)n; }
 
+/* T1.2: gfx_draw reads the clock twice a draw (several hundred draws a frame) for the "drawing" and
+ * submission figures. USER/nodrawtime (kept until removed) leaves the two reads out, to measure what
+ * they cost; the submission column of the records is then 0. */
 void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
-    uint64_t p0 = plat_ticks_us();
+    uint64_t p0 = draw_time_off ? 0 : plat_ticks_us();
     int id = s->tex > 0 && s->tex < MAX_TEX && tex[s->tex].live ? s->tex : 0;
     const float *op = OPS[id && s->texop < 5 ? s->texop : 0];
     GfxVertex *q;
@@ -748,13 +890,15 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     float mx = 0.0f, k;
     uint32_t vmin = 255;
     int atest;
-    if (!ctx || !n || n * sizeof(GfxVertex) > VHALF) return;
+    if (!ctx || !n) return;
+    if (n * sizeof(GfxVertex) > VHALF) { rt_resource("Vita: a draw larger than the vertex pool half was not drawn", n, VHALF / sizeof(GfxVertex)); return; }
     if (prim == GFX_TRIS) n -= n % 3;
     else if (prim == GFX_LINES) n &= ~1u;
     if (!n) return;
     if (prim == GFX_TRIS) {
         v = guard_clip(v, &n);
-        if (!n || n * sizeof(GfxVertex) > VHALF) return;
+        if (!n) return;
+        if (n * sizeof(GfxVertex) > VHALF) { rt_resource("Vita: a clipped draw larger than the vertex pool half was not drawn", n, VHALF / sizeof(GfxVertex)); return; }
     }
     begin_rt();
     if (clip_none) return;
@@ -787,7 +931,7 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     put(atest, s->blend ? 1 + (s->blend_fn & 3) : 0, 1, id, s, s->depth_test ? s->depth_func : GFX_CMP_ALWAYS, s->depth_test && s->depth_write, op, 0.9999f,
         prim == GFX_TRIS ? SCE_GXM_PRIMITIVE_TRIANGLES : prim == GFX_LINES ? SCE_GXM_PRIMITIVE_LINES : SCE_GXM_PRIMITIVE_POINTS, q, n);
     draws++;
-    draw_us += plat_ticks_us() - p0;
+    if (!draw_time_off) { uint64_t d = plat_ticks_us() - p0; draw_us += d; draw_all += d; }
 }
 
 static void quad(GfxVertex *q, float x0, float y0, float x1, float y1, float z, uint32_t color) {
@@ -835,6 +979,7 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
     } else { small = 0; TW = W; TH = H; }
     frame_split = 0;
     vx0 = vy0 = 0; vx1 = (int)TW; vy1 = (int)TH;
+    gvx0 = gvy0 = 0; gvx1 = (int)TW; gvy1 = (int)TH;
     cur.valid = 0;
     rt_log("gfx: drawing to %ux%u%s", TW, TH, small ? ", scaled to the display at present" : "");
 }
@@ -842,11 +987,15 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
 /* native.c: may quads that cross the viewport go to the GPU unclipped? The region clip is exact on
  * 32-pixel tile edges (the start-up self-test cuts at x = 32); the race's full view (960x544) lies on
  * them, the rear-view mirror does not and keeps the game's clipper. */
+/* It runs on the game thread, so it reads the game thread's copy of the viewport (gfx_viewport_note, in
+ * the order the game set it), not the renderer's, which the driver worker may set later (thrash.c), and
+ * clamps to the frame's target (the scene's size; view_w/view_h are the display's after a present). */
 int gfx_clip_exact(void) {
-    int x0 = vx0 < 0 ? 0 : vx0, y0 = vy0 < 0 ? 0 : vy0;
-    int x1 = vx1 > (int)view_w ? (int)view_w : vx1, y1 = vy1 > (int)view_h ? (int)view_h : vy1;
-    return !(x0 & 31) && !(y0 & 31) && (!(x1 & 31) || x1 == (int)view_w) && (!(y1 & 31) || y1 == (int)view_h);
+    int x0 = gvx0 < 0 ? 0 : gvx0, y0 = gvy0 < 0 ? 0 : gvy0;
+    int x1 = gvx1 > (int)TW ? (int)TW : gvx1, y1 = gvy1 > (int)TH ? (int)TH : gvy1;
+    return !(x0 & 31) && !(y0 & 31) && (!(x1 & 31) || x1 == (int)TW) && (!(y1 & 31) || y1 == (int)TH);
 }
+void gfx_viewport_note(int x0, int y0, int x1, int y1) { gvx0 = x0; gvy0 = y0; gvx1 = x1; gvy1 = y1; }
 
 void gfx_viewport(int x0, int y0, int x1, int y1) {
     vx0 = x0; vy0 = y0; vx1 = x1; vy1 = y1;
@@ -897,12 +1046,20 @@ static void save_bmp(const char *name) {
 }
 
 static void maybe_shot(void) {
-    static uint32_t checked, t0, at[32];
+    static uint32_t checked, t0, at[32], race_at;
     static int nat, next;
     struct stat st;
     uint32_t now = plat_ticks_ms();
     char name[96];
     if (!t0) t0 = now;
+    if (race_at && rt_race_frame() == race_at) {   /* "race@N": race frame N (deterministic-mode captures) */
+        snprintf(name, sizeof name, USER_DIR "shot_race%u.bmp", (unsigned)race_at);
+        race_at = 0;
+        gpu_idle();
+        save_bmp(name);
+        rt_log("gfx: race frame %u captured", (unsigned)rt_race_frame());
+        return;
+    }
     if (next < nat && now - t0 >= at[next] * 1000u) {
         snprintf(name, sizeof name, USER_DIR "shot_%u.bmp", (unsigned)at[next]);
         next++;
@@ -920,6 +1077,7 @@ static void maybe_shot(void) {
         if (f) fclose(f);
         remove(USER_DIR "shot");
         buf[n] = 0;
+        if (!strncmp(buf, "race@", 5)) { race_at = (uint32_t)strtoul(buf + 5, NULL, 10); rt_log("gfx: capture of race frame %u", (unsigned)race_at); return; }
         nat = next = 0;
         for (e = buf; *e && nat < 32; ) {
             unsigned long v = strtoul(e, &e, 10);
@@ -935,8 +1093,10 @@ static void maybe_shot(void) {
 }
 
 void gfx_present(int vsync) {
-    static uint64_t present_end_us;
-    if (present_end_us) rt_frame_stat(plat_ticks_us() - present_end_us, 0);
+    static uint64_t present_end_us, draw_all_last;
+    uint64_t p_start = plat_ticks_us(), w_frame = 0;
+    if (present_end_us) rt_frame_stat(p_start - present_end_us, 0);
+    rt_det_frame();                     /* deterministic mode (USER/det): the frame's line in the log */
 
     uint32_t t0 = plat_ticks_ms();
     GfxVertex *q;
@@ -965,17 +1125,9 @@ void gfx_present(int vsync) {
     put(0, 0, 1, -1, &s, GFX_CMP_ALWAYS, 0, OPS[0], 0.9999f, SCE_GXM_PRIMITIVE_TRIANGLES, q, 6);
     note.value = epoch;                  /* written when the GPU has finished this frame */
     sceGxmEndScene(ctx, NULL, &note);
-    probe_sub[epoch % PROBE] = plat_ticks_us();
-    {   /* frames the probe has seen finish since last time: GPU time after hand-over */
-        uint32_t seen = probe_seen;
-        if (seen - gpu_last > PROBE) gpu_last = seen - PROBE + 1;
-        while (gpu_last < seen && gpu_last + 1 < epoch) {
-            uint32_t f = ++gpu_last;
-            uint64_t start = probe_sub[f % PROBE], prev = probe_done[(f - 1) % PROBE], end = probe_done[f % PROBE];
-            if (prev > start) start = prev;
-            if (end > start && end - start < 500000) { gpu_us += end - start; gpu_n++; }
-        }
-    }
+    pres[pres_id % PROBE].epoch = epoch; pres[pres_id % PROBE].sub = plat_ticks_us();
+    dd.id = pres_id++;
+    gpu_account();
     if (input_osk_running()) {           /* the system keyboard draws itself over the frame */
         SceCommonDialogUpdateParam u;
         memset(&u, 0, sizeof u);
@@ -999,23 +1151,35 @@ void gfx_present(int vsync) {
         uint32_t need = epoch - 1;
         while ((int32_t)(*note.address - need) < 0 && done < need) sceKernelDelayThread(100);
         if (done < need) done = need;
-        wait_us += plat_ticks_us() - w0;
+        w_frame = plat_ticks_us() - w0;
+        wait_us += w_frame;
         epoch++;
         vbase = (epoch & 1u) * VHALF;
         vpos = 0;
         free_done();
     }
+    if (!frame_split) frames_unsplit++;
     frame_split = 0;
+    scene_nostore = 0;
     maybe_shot();
     present_ms += plat_ticks_ms() - t0;
     if (++frames % 100 == 0) {
         uint32_t now = plat_ticks_ms();
         rt_log("gfx: %u frames presented, %u draws; last 100 in %u ms, %u ms presenting (%u waiting for the GPU), %u ms drawing, %u uploads %u ms; "
-               "GPU %.1f ms a frame after hand-over, %u scenes, %u draws without their alpha test",
+               "GPU %.1f ms a frame after hand-over (%u frames, %u not observed; %s), %u scenes, %u draws without their alpha test",
                frames, draws, now - frames_t0, present_ms, (unsigned)(wait_us / 1000), (unsigned)(draw_us / 1000), ups, (unsigned)(up_us / 1000),
-               gpu_n ? gpu_us / 1000.0 / gpu_n : 0.0, scenes, draws_noat);
-        wait_us = 0; gpu_us = 0; gpu_n = 0; scenes = 0; draws_noat = 0;
-        if (rt_ab) {
+               gpu_n ? gpu_us / 1000.0 / gpu_n : 0.0, gpu_n, gpu_missed, probe_on ? "probe" : "display queue, upper bound", scenes, draws_noat);
+        rt_log("gfx: uniform buffers written %u, kept %u", uni_set, uni_kept);
+        uni_set = uni_kept = 0;
+        rt_log("gfx: depth stores skipped %u, frames that lost depth %u", depth_skipped, depth_lost);
+        {   extern uint64_t native_split_calls, native_split_points, native_whole_points, native_split_back, native_split_busy;   /* native.c */
+            rt_log("native split: %u calls, %u points on two cores, %u on one; helper parts taken back %u, helper busy %u (last 100 frames)",
+                   (unsigned)native_split_calls, (unsigned)native_split_points, (unsigned)native_whole_points,
+                   (unsigned)native_split_back, (unsigned)native_split_busy);
+            native_split_calls = native_split_points = native_whole_points = native_split_back = native_split_busy = 0; }
+        depth_skipped = 0;
+        wait_us = 0; gpu_us = 0; gpu_n = 0; gpu_missed = 0; scenes = 0; draws_noat = 0;
+        if (rt_ab == 1) {
             rt_ab_old = (int)((frames / 200) & 1);
             rt_log("gfx: A/B: %s from here", rt_ab_old ? "OLD (change off)" : "NEW (change on)");
         }
@@ -1023,6 +1187,12 @@ void gfx_present(int vsync) {
         draw_us = up_us = 0; ups = 0;
         frames_t0 = now; present_ms = 0;
     }
+    rt_frame_record(plat_ticks_us() - p_start, w_frame, 0, 0, draw_all - draw_all_last);
+#if defined(NFS3_PGO_GEN)
+    {   void vita_pgo_dump(void);                   /* plat_vita.c: the instrumented build's profile */
+        if (rt_race_frame() == 3000) vita_pgo_dump(); }
+#endif
+    draw_all_last = draw_all;
     present_end_us = plat_ticks_us();
 }
 
@@ -1035,7 +1205,7 @@ int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels) {
     for (i = 1; i < MAX_TEX; i++)
         if (!tex[i].live) {
             uint32_t stride = (w + 7u) & ~7u, off = tp_alloc(tex_level_off(w, h, n));
-            if (off == 0xFFFFFFFFu) { rt_log("gfx: out of texture memory for a %ux%u texture", w, h); return 0; }
+            if (off == 0xFFFFFFFFu) { rt_resource("Vita: out of texture memory for a texture (it will be missing)", w, h); return 0; }
             tex[i].off = off; tex[i].w = w; tex[i].h = h; tex[i].stride = stride; tex[i].used = 0; tex[i].live = 1;
             tex[i].amin = 0;             /* not yet uploaded: unknown */
             tex[i].levels = n;

@@ -36,7 +36,7 @@ NEEDS: a PS Vita or PlayStation TV with HENkaku/Enso and VitaShell, about 500 MB
 4. GOOD TO KNOW
 
    - The race runs at 960x544 with the Modern Patch's widescreen view, all graphics options at their
-     highest, at about 30 fps.
+     highest, at about 24-28 fps (not yet 30 fps).
    - Saves and the log (nfs3.log) are in ux0:data/NFS3/USER.
    - Network play: IPX in the game's network menu finds every PC, PS3 and PS Vita running this port on
      your network (Wi-Fi); the same screen joins this port's room in the nfs3.xyz lobby for online

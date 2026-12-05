@@ -8,7 +8,8 @@ usage: python -I tools/vita/console.py <command> [args]
   vpk [full]        uploads _work/vita/nfs3_update.vpk (or nfs3_full.vpk) to ux0:Downloads, the only place
                     VPKs go, and reads its size back; the owner installs it in VitaShell. After the first
                     full install every build ships as the update VPK (binary only, game files untouched)
-  eboot             replaces ux0:app/NFS300001/eboot.bin with _work/vita/eboot.bin (read back and compared)
+  eboot [FILE]      replaces ux0:app/NFS300001/eboot.bin with _work/vita/eboot.bin or FILE (a variant build;
+                    read back and compared)
   data [DIR] [--all]  uploads the game files (as the PS3 package selects them) from DIR (default _work/game;
                     an edition: _work/editions/<name>/game) to ux0:data/NFS3/GAME; files already there with
                     the same size are skipped unless --all (use it when switching to another edition)
@@ -126,8 +127,8 @@ def vpk_upload(full):
         sys.exit(1)
 
 
-def eboot():
-    data = open(os.path.join(OUT, 'eboot.bin'), 'rb').read()
+def eboot(path=None):
+    data = open(path or os.path.join(OUT, 'eboot.bin'), 'rb').read()
     f = ftp()
     put(f, APP + '/eboot.bin', data)
     back = get(f, APP + '/eboot.bin')
@@ -238,7 +239,7 @@ def main():
     elif cmd == 'vpk':
         vpk_upload(len(sys.argv) > 2 and sys.argv[2] == 'full')
     elif cmd == 'eboot':
-        eboot()
+        eboot(sys.argv[2] if len(sys.argv) > 2 else None)
     elif cmd == 'data':
         args = sys.argv[2:]
         dirs = [x for x in args if x != '--all']

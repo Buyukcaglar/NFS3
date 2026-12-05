@@ -195,22 +195,31 @@ void x86_idiv32(Cpu *c, uint32_t d) {
 }
 
 /* ---- x87 ------------------------------------------------------------------------- */
+/* floor and ceil with the sign of a zero result fixed by IEEE 754 (it is the argument's: floor(-0) and
+ * ceil(-0.3) are -0), whatever the platform's C library does. On the PS3 the start-up self-test found
+ * the inline truncation and x87_trunc apart in 21 inputs per mode, the count of the corpus's inputs in
+ * (-1, -0]; the inline path's PPU code was read and is right, which leaves the library's floor/ceil
+ * returning +0 there (to be confirmed by the self-test's detail line on the console). On the PC this
+ * changes no result. */
+static double zfloor(double v) { double r = floor(v); return r == 0.0 ? v * 0.0 : r; }
+static double zceil(double v) { double r = ceil(v); return r == 0.0 ? v * 0.0 : r; }
+
 double x87_round(Cpu *c, double v) {
     switch ((c->fcw >> 10) & 3) {
     case 0: {
         /* round half to even, independent of the host rounding mode */
-        double f = floor(v), d = v - f;
+        double f = zfloor(v), d = v - f;
         if (d > 0.5) return f + 1.0;
         if (d < 0.5) return f;
         return fmod(f, 2.0) == 0.0 ? f : f + 1.0;
     }
-    case 1: return floor(v);
-    case 2: return ceil(v);
-    default: return v < 0 ? ceil(v) : floor(v);
+    case 1: return zfloor(v);
+    case 2: return zceil(v);
+    default: return v < 0 ? zceil(v) : zfloor(v);
     }
 }
 
-double x87_trunc(double v) { return v < 0 ? ceil(v) : floor(v); }
+double x87_trunc(double v) { return v < 0 ? zceil(v) : zfloor(v); }
 
 int64_t x87_toint(Cpu *c, double v, int bits) {
     double r;
@@ -220,6 +229,63 @@ int64_t x87_toint(Cpu *c, double v, int bits) {
     if (bits == 32) return (r < -2147483648.0 || r > 2147483647.0) ? (int64_t)(int32_t)0x80000000u : (int64_t)r;
     if (r < -9223372036854775808.0 || r >= 9223372036854775808.0) return INT64_MIN;
     return (int64_t)r;
+}
+
+/* The inline fast paths (x86.h) against the slow ones above, on values where they could part: around
+ * zero, the ties, the integer limits of fist, 2^51..2^53 (where the magic-constant rounding stops
+ * working), huge values, denormals, infinities and NaN, in all four rounding modes. volatile keeps
+ * the compiler from folding the comparisons at build time: what is checked is this host's arithmetic
+ * and rounding mode. */
+static int same_bits(double a, double b) {
+    uint64_t x, y;
+    if (a != a && b != b) return 1;
+    memcpy(&x, &a, 8); memcpy(&y, &b, 8);
+    return x == y;
+}
+unsigned x87_selftest_bad[3];            /* differences by helper: round, trunc, toint */
+uint64_t x87_selftest_got[2];           /* the first trunc difference: fast result, reference result (bits) */
+unsigned x87_selftest(unsigned *cases, uint64_t *first) {
+    static const double base[] = {
+        0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.5, 1e-300, 4.9406564584124654e-324, 2.2250738585072014e-308,
+        32766.5, 32767.0, 32767.5, 32768.0, 32768.5, 65535.5,
+        2147483646.5, 2147483647.0, 2147483647.5, 2147483648.0, 2147483648.5, 4294967295.5,
+        1125899906842623.5, 1125899906842624.0,                         /* 2^50 */
+        2251799813685247.0, 2251799813685247.5, 2251799813685248.0, 2251799813685248.5, 2251799813685249.0,   /* 2^51 */
+        3999999999999999.0, 4000000000000000.0, 4000000000000001.0,
+        4503599627370495.0, 4503599627370495.5, 4503599627370496.0, 4503599627370497.0,                       /* 2^52 */
+        9007199254740991.0, 9007199254740992.0, 9007199254740994.0,                                           /* 2^53 */
+        9223372036854774784.0, 9223372036854775808.0, 18446744073709551616.0, 1e300, 1.7976931348623157e308 };
+    volatile double in;
+    unsigned mode, i, s, k, n = 0, bad = 0;
+    Cpu cpu;
+    memset(&cpu, 0, sizeof cpu);
+    for (mode = 0; mode < 4; mode++) {
+        cpu.fcw = (uint16_t)(0x037f | (mode << 10));
+        for (i = 0; i < sizeof base / sizeof base[0] + 2; i++)
+            for (s = 0; s < 2; s++)
+                for (k = 0; k < 3; k++) {       /* the value, and its neighbours one step down and up */
+                    double v = i < sizeof base / sizeof base[0] ? base[i] : i == sizeof base / sizeof base[0] ? INFINITY : NAN;
+                    int b, ok;
+                    if (k && v == v && v != INFINITY) {
+                        uint64_t u;
+                        memcpy(&u, &v, 8);
+                        if (k == 1) { if (!u) continue; u--; } else u++;
+                        memcpy(&v, &u, 8);
+                    } else if (k) continue;
+                    in = s ? -v : v;
+                    ok = 1;
+                    if (!same_bits(x87_round_i(&cpu, in), x87_round(&cpu, in))) { ok = 0; x87_selftest_bad[0]++; }
+                    if (!same_bits(x87_trunc_i(in), x87_trunc(in))) {
+                        if (ok && !x87_selftest_bad[1]) { double a = x87_trunc_i(in), r = x87_trunc(in); memcpy(&x87_selftest_got[0], &a, 8); memcpy(&x87_selftest_got[1], &r, 8); }
+                        ok = 0; x87_selftest_bad[1]++;
+                    }
+                    for (b = 16; b <= 64; b *= 2) if (x87_toint_i(&cpu, in, b) != x87_toint(&cpu, in, b)) { ok = 0; x87_selftest_bad[2]++; }
+                    n++;
+                    if (!ok && !bad++ && first) { double t = in; memcpy(first, &t, 8); }
+                }
+    }
+    if (cases) *cases = n;
+    return bad;
 }
 
 void x87_fild64(Cpu *c, uint32_t a) {

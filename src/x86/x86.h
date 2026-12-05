@@ -247,22 +247,34 @@ static inline void x87_fxch(Cpu *c, uint32_t i) {
 double x87_round(Cpu *c, double v);                 /* round to integer per control word */
 int64_t x87_toint(Cpu *c, double v, int bits);      /* fist/fistp conversion */
 double x87_trunc(double v);                         /* round toward zero, as x87_round in mode 3 */
+/* Start-up check of the inline fast paths below against the slow ones on this host (boundaries, ties,
+ * signed zeros, infinities, NaN, every rounding mode): returns the number of mismatches, *cases the
+ * number of comparisons, and *first the first failing input (bits) when there is one. */
+unsigned x87_selftest(unsigned *cases, uint64_t *first);
+extern unsigned x87_selftest_bad[3];
+extern uint64_t x87_selftest_got[2];
 
 /* Inline fast paths of the above for the usual cases: round to nearest (the game's mode) and toward
  * zero, values well inside the range. Adding and taking away 1.5 * 2^52 rounds a double to an
  * integer in the host's rounding mode, which is round to nearest even on every host here (the
- * default; nothing changes it). The results match the slow paths exactly, signed zeros included; anything
- * else (NaN, huge, other modes) takes the slow path. */
+ * default; nothing changes it; x87_selftest checks it at start).
+ * The trick holds only for |v| < 2^51: then v + magic lies in (2^52, 2^53), where doubles are exactly
+ * the integers, so the sum is v rounded to an integer and taking the constant away is exact. From 2^51
+ * up the sum reaches 2^53 and beyond (spacing 2: odd integers were lost), and at -2^51 and below it
+ * drops under 2^52 (spacing 1/2: halves were kept). Those values take the slow path, as do NaN,
+ * infinities and the other rounding modes. Inside the range the results match the slow paths exactly,
+ * signed zeros included. */
 #define X87_RND_MAGIC 6755399441055744.0
+#define X87_RND_LIM 2251799813685248.0      /* 2^51 */
 static inline double x87_trunc_i(double v) {
-    if (__builtin_expect(v > -4.0e15 && v < 4.0e15, 1)) {
+    if (__builtin_expect(v > -4.0e15 && v < 4.0e15, 1)) {      /* the int64 conversion is exact far beyond this */
         double r = (double)(int64_t)v;
         return r != 0.0 ? r : v * 0.0;          /* (-1, 0) and -0 give -0, as ceil / floor do */
     }
     return x87_trunc(v);
 }
 static inline double x87_round_i(Cpu *c, double v) {
-    if (__builtin_expect(v > -4.0e15 && v < 4.0e15, 1)) {
+    if (__builtin_expect(v > -X87_RND_LIM && v < X87_RND_LIM, 1)) {
         uint32_t m = (c->fcw >> 10) & 3u;
         if (m == 0) return v == 0.0 ? v : (v + X87_RND_MAGIC) - X87_RND_MAGIC;
         if (m == 3) return x87_trunc_i(v);
