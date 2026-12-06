@@ -116,9 +116,17 @@ static void pin(int one_core) {
         sceKernelChangeThreadCpuAffinityMask(g_guest[i], one_core ? SCE_KERNEL_CPU_MASK_USER_0 : SCE_KERNEL_CPU_MASK_USER_ALL);
 }
 
+/* a guest thread entering parallel regions (sched.c, the sound mixer) goes to core 2, free unless
+ * split native loops are on: the game threads stay where they are and the worker keeps core 1 */
+static void par_core(void) {
+    int r = sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
+    rt_log("sched: parallel thread moved to core 2 (%s)", r < 0 ? "refused" : "ok");
+}
+
 void plat_note_main_thread(void) {
     if (g_nguest < 64) g_guest[g_nguest++] = sceKernelGetThreadId();
     rt_pin_hook = pin;
+    rt_par_core_hook = par_core;
 }
 
 int plat_thread_start(void (*fn)(void *), void *arg, uint32_t stack_size) {

@@ -105,7 +105,13 @@ API(directserve) {
     if (queued + 16 > target) RET(0, SND_OK);
     need = (target - queued) & ~15u;
     if (need > CHUNK_FRAMES) need = CHUNK_FRAMES;
+    /* The game's mixer and sound tick run here, inside the game's own sound lock (the critical
+     * section its service thread holds around this call), so they may run beside the other game
+     * threads, as on Windows: with rt_par_sound the run token goes to another thread meanwhile
+     * (sched.c rt_par_begin; never in deterministic mode). */
+    rt_par_begin(c);
     pull(c, need);
+    rt_par_end(c);
     for (i = 0; i < need * 2; i++) S.host[i] = (int16_t)LD16(S.gbuf + i * 2u);   /* the game writes little-endian */
     rt_det_audio(S.host, need);         /* deterministic check: the sound stream (core.c) */
     if (S.null_sink) S.null_pushed += need;

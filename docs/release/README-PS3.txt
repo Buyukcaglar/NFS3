@@ -1,7 +1,7 @@
-Need for Speed III: Hot Pursuit - native PlayStation 3 port, v1.1
+Need for Speed III: Hot Pursuit - native PlayStation 3 port, v1.2
 https://github.com/Buyukcaglar/NFS3
 
-NFS3-v1.1-PS3-NFS300001-nodata.pkg is the program only. It is made from a translation of the game's
+NFS3-v1.2-PS3-NFS300001-nodata.pkg is the program only. It is made from a translation of the game's
 own program and contains none of the game's data: you need your own copy of Need for Speed III: Hot
 Pursuit (a PC disc) and the free Modern Patch v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 
@@ -23,12 +23,14 @@ example webMAN's, or a USB stick and a file manager).
 
 3. CONTROLS (DUALSHOCK 3)
 
-     left stick  steer            R2 / L2   gas / brake (analog)
+     left stick / D-pad  steer    R2 / L2   gas / brake (analog)
      cross  handbrake             circle  camera
      triangle / square  shift up / down
      L1  horn     R1  reset car   D-pad down / up  spike strip / lights
      Select  look behind          Start  pause
-   The game's Controls menu changes them. The controller rumbles with the game's force feedback.
+   The game's Controllers menu changes them: choose an action, then press the button, trigger or
+   stick to use (R2 or L2 there binds that trigger's own axis, so gas and brake work together).
+   The controller rumbles with the game's force feedback.
    Player names are typed with the system keyboard.
 
 4. GOOD TO KNOW
@@ -39,7 +41,8 @@ example webMAN's, or a USB stick and a file manager).
    - Network play: IPX in the game's network menu finds every PC, PS3 and PS Vita running this port on
      your network; the same screen joins this port's room in the nfs3.xyz lobby for online races.
    - Quit to System returns to the XMB.
-   - Port options (anti-aliasing, filtering, rumble strength) are in USER/port.txt, explained inside.
+   - Port options (anti-aliasing, filtering, rumble strength, text language) are in USER/port.txt,
+     explained inside.
    - Split screen: Two Players in the game's menus, with a second controller for player 2.
 
 Need for Speed III: Hot Pursuit is (c) Electronic Arts. This project is unaffiliated with Electronic

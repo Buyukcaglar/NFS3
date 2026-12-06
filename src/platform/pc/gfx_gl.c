@@ -11,6 +11,9 @@
  * plain. Textures the driver gave mipmaps (GFX_TEX_AUTOMIP) are filtered trilinearly and
  * anisotropically (anisotropy = 1..16) when the game asks for linear filtering. */
 #include <SDL2/SDL.h>
+#if defined(_WIN32)
+#include <windows.h>               /* EnumDisplaySettingsA: the screen's size in real pixels */
+#endif
 #include <epoxy/gl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -533,11 +536,30 @@ static int render_thread(void *arg) {
 
 /* ---- gfx.h ------------------------------------------------------------------------ */
 void gfx_open(uint32_t *width, uint32_t *height) {
+    /* the race resolution: NFS3_RES, else port.txt's resolution (WxH, or auto: the monitor's own size,
+     * e.g. 3840x2160 on a 4K screen); 1920x1080 in deterministic mode, so captures stay comparable */
     const char *res = getenv("NFS3_RES");
     unsigned w = 1920, h = 1080;
-    if (res && sscanf(res, "%ux%u", &w, &h) != 2) { w = 1920; h = 1080; }
-    G.W = w; G.H = h;
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) rt_fatal(NULL, "SDL: %s", SDL_GetError());
+    if (!res && !x86_det) res = rt_cfg_str("resolution", "auto");
+    if (res && sscanf(res, "%ux%u", &w, &h) == 2 && w >= 640 && h >= 480) ;
+    else if (!x86_det) {
+        SDL_DisplayMode dm;
+        w = 1920; h = 1080;
+#if defined(_WIN32)
+        {   /* the screen's real pixels: SDL reports a scaled size under Windows display scaling */
+            DEVMODEA d;
+            memset(&d, 0, sizeof d); d.dmSize = sizeof d;
+            if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &d) && d.dmPelsWidth >= 640 && d.dmPelsHeight >= 480) {
+                dm.w = (int)d.dmPelsWidth; dm.h = (int)d.dmPelsHeight;
+            } else if (SDL_GetDesktopDisplayMode(0, &dm)) dm.w = dm.h = 0;
+        }
+#else
+        if (SDL_GetDesktopDisplayMode(0, &dm)) dm.w = dm.h = 0;
+#endif
+        if (dm.w >= 640 && dm.h >= 480) { w = (unsigned)dm.w; h = (unsigned)dm.h; }
+    } else { w = 1920; h = 1080; }
+    G.W = w; G.H = h;
     input_sdl_init();
     G.m = SDL_CreateMutex();
     G.cv = SDL_CreateCond();
@@ -599,7 +621,7 @@ void gfx_present(int vsync) {
     uint64_t p_start = plat_ticks_us();
     if (present_end_us) rt_frame_stat(p_start - present_end_us, 0);
     rt_det_frame();
-    if ((rt_prof_on() || rt_prof_timers_on()) && ++n % 100 == 0) sched_stats();     /* with --prof, as the consoles log it */
+    if ((rt_prof_on() || rt_prof_timers_on() || rt_par_sound) && ++n % 100 == 0) sched_stats();     /* with --prof (or the parallel sound), as the consoles log it */
     c->i[0] = vsync;
     SDL_LockMutex(G.m);
     G.frames_queued++;

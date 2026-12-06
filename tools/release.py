@@ -62,6 +62,7 @@ def windows(ver, out, build):
     env = dict(os.environ, PATH=os.path.join(UCRT, 'bin') + os.pathsep + os.environ.get('PATH', ''))
     if build:
         run(['cmake', '-S', ROOT, '-B', bdir, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DNFS3_GUI=ON',
+             '-DCMAKE_MAKE_PROGRAM=' + os.path.join(UCRT, 'bin', 'ninja.exe').replace('\\', '/'),
              '-DCMAKE_C_COMPILER=' + os.path.join(UCRT, 'bin', 'gcc.exe').replace('\\', '/')], env=env)
         run(['cmake', '--build', bdir], env=env)
     stage = os.path.join(out, 'stage', 'NFS3')
@@ -115,7 +116,7 @@ def vita(ver, out, build):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--version', default='1.1')
+    ap.add_argument('--version', default='1.2')
     ap.add_argument('--no-build', action='store_true', help='package the builds that are there')
     a = ap.parse_args()
     out = os.path.join(WORK, 'release', 'v' + a.version)

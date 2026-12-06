@@ -609,6 +609,10 @@ static const char g_cfg_default[] =
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 4 samples (costs about 0.5 ms of GPU time).\n"
     "antialias = 4\n"
 #else
+    "# Race resolution: auto (the monitor's own, e.g. 3840x2160 on a 4K screen) or WIDTHxHEIGHT\n"
+    "# (e.g. 1920x1080, lighter for older graphics cards). The menus and movies stay 640x480, scaled.\n"
+    "resolution = auto\n"
+    "\n"
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 2, 4 or 8 samples.\n"
     "antialias = 4\n"
 #endif
@@ -624,6 +628,11 @@ static const char g_cfg_default[] =
     "\n"
     "# Controller vibration: off, low or high.\n"
     "rumble = high\n"
+    "\n"
+    "# Language of the game's text: game (what the game folder's nfs3.ini says), english, german,\n"
+    "# french, spanish, italian or swedish. Speech follows when the game folder has that language's\n"
+    "# speech (most editions: english, some also another one); otherwise it is English.\n"
+    "language = game\n"
 #if defined(__vita__)
     "\n"
     "# Network play without an access point: adhoc = auto (wireless ad-hoc with nearby PS Vitas\n"
@@ -693,12 +702,19 @@ int rt_cfg_int(const char *key, int def) {
     return v && *v ? atoi(v) : def;
 }
 
+/* One write per line: the C library locks the stream for each call, so lines from different threads
+ * (the render thread's, the game's det frame lines) no longer interleave mid-line. */
 void rt_log(const char *fmt, ...) {
+    char buf[2048];
     va_list ap;
+    int n;
     va_start(ap, fmt);
-    vfprintf(LOG, fmt, ap);
+    n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
     va_end(ap);
-    fputc('\n', LOG);
+    if (n < 0) return;
+    if (n > (int)sizeof buf - 2) n = (int)sizeof buf - 2;   /* longer lines are cut */
+    buf[n++] = '\n';
+    fwrite(buf, 1, (size_t)n, LOG);
     fflush(LOG);
 }
 
@@ -776,7 +792,13 @@ void x86_icall(Cpu *c, uint32_t target) {
     if (m->nimports && target >= m->imports[0].slot && target <= m->imports[m->nimports - 1].slot) {
         uint32_t i;
         for (i = 0; i < m->nimports; i++)
-            if (m->imports[i].slot == target) { x86_imports[i](c); return; }
+            if (m->imports[i].slot == target) {
+                /* a thread running in parallel (rt_par_begin) takes the run token back for the
+                 * call: only the token holder may touch the runtime's tables */
+                if (__builtin_expect(rt_npar, 0) && rt_par_pause(c)) { x86_imports[i](c); rt_par_resume(c); }
+                else x86_imports[i](c);
+                return;
+            }
     }
     rt_fatal(c, "indirect call to %08x: outside any module", target);
 }
@@ -833,6 +855,35 @@ static X86Fn find_hle(const char *dll, const char *name) {
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t rd32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
+/* The executable this port was translated from: the Modern Patch v1.6.1 nfs3.exe (1,698,304 bytes,
+ * FNV-1a 64 43b4c48eea3c5843). The translated program runs only on its bytes: another nfs3.exe (the
+ * original disc's, another patch) loads with the same base and entry and then crashes in its first
+ * steps, so every start checks the file first. */
+#define GUEST_EXE_SIZE 1698304L
+#define GUEST_EXE_FNV 0x43b4c48eea3c5843ull
+
+static uint64_t fnv1a64(const uint8_t *p, long n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    long k;
+    for (k = 0; k < n; k++) h = (h ^ p[k]) * 0x100000001B3ull;
+    return h;
+}
+
+int rt_guest_exe_check(const char *path) {
+    FILE *f = fopen(path, "rb");
+    uint8_t *b;
+    long len;
+    int r;
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
+    if (len != GUEST_EXE_SIZE) { fclose(f); return 1; }
+    b = (uint8_t *)malloc((size_t)len);
+    r = !b || fread(b, 1, (size_t)len, f) != (size_t)len || fnv1a64(b, len) != GUEST_EXE_FNV;
+    free(b);
+    fclose(f);
+    return r;
+}
+
 static void load_image(const X86Module *m) {
     char path[1200];
     FILE *f;
@@ -859,10 +910,11 @@ static void load_image(const X86Module *m) {
             memcpy(X86_PTR(m->base + va), file + raw, rawsize);
     }
     {   /* the guest executable's identity, for run manifests (FNV-1a 64 of the file) */
-        uint64_t h = 0xcbf29ce484222325ull;
-        long k;
-        for (k = 0; k < len; k++) h = (h ^ file[k]) * 0x100000001B3ull;
+        uint64_t h = fnv1a64(file, len);
         rt_log("guest: %s, %ld bytes, fnv1a64 %016llx", m->file, len, (unsigned long long)h);
+        if (len != GUEST_EXE_SIZE || h != GUEST_EXE_FNV)
+            rt_fatal(NULL, "%s is not the Modern Patch v1.6.1 nfs3.exe (%ld bytes, fnv1a64 %016llx), which this "
+                     "port runs: apply the Modern Patch v1.6.1 to the game folder", path, len, (unsigned long long)h);
     }
     free(file);
 

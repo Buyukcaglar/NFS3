@@ -50,7 +50,7 @@
     }
   ],
   "exit_codes": {
-    "1": "It couldn't start: the game folder doesn't hold nfs3.exe, fedata and gamedata. Pick the folder with the Modern Patch v1.6.1 applied on the game's page.",
+    "1": "It couldn't start: the game folder doesn't hold the game with the Modern Patch v1.6.1 applied (its nfs3.exe, fedata and gamedata; the original game's nfs3.exe doesn't run). Apply the patch, or pick the patched folder on the game's page.",
     "3": "The game stopped with an error. The log (nfs3.log in Saves and log) says why."
   },
   "system": {

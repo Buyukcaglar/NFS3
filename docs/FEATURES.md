@@ -1,4 +1,4 @@
-# Features (v1.1)
+# Features (v1.2)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -26,8 +26,9 @@ Everything here applies to every platform unless a platform is named.
 
 - **Native renderers:** RSX (PS3), GXM (PS Vita) and OpenGL 2.1 (Windows). They take the place of the
   game's 3D drivers.
-- **Race resolution:** 1920x1080 on PS3 and 960x544 on PS Vita. On Windows the race follows the window's
-  size; the window can be resized, and Alt+Enter switches full screen.
+- **Race resolution:** 1920x1080 on PS3 and 960x544 on PS Vita. On Windows the race is drawn at the
+  screen's own resolution (for example 3840x2160 on a 4K screen; option `resolution`) and scaled to the
+  window; the window can be resized, and Alt+Enter switches full screen.
 - **Menus and movies** are drawn at 640x480, scaled to the screen and centred. The front end's art is
   smoothed where scaling would make it jagged.
 - **Effects:**
@@ -43,7 +44,7 @@ Everything here applies to every platform unless a platform is named.
 ## Controls
 
 - **PS3:** DUALSHOCK 3.
-  - Analog steering on the left stick.
+  - Analog steering on the left stick, or full lock with the D-pad's left and right in a race.
   - Analog gas (R2) and brake (L2).
   - Force feedback on the controller's two motors: collisions, surfaces, wheel forces.
 - **PS Vita:** the built-in controls.
@@ -57,7 +58,9 @@ Everything here applies to every platform unless a platform is named.
   - PS3: a second DUALSHOCK 3 drives player 2 (bottom view); player 1 keeps the first. The second
     controller can be connected any time.
   - Windows: two game controllers, connected when the game starts; or the keyboard for one player.
-- **Remapping:** the game's Controls menu can change every button.
+- **Remapping:** the game's Controllers menu can bind every action to any controller button, the D-pad
+  or an analog axis. Pressing R2 or L2 there binds that trigger's own analog axis, so gas and brake can
+  then be pressed together (the default binding is one combined pedal axis).
 - **Player names:**
   - PS3 and PS Vita: typed with the system's on-screen keyboard.
   - Windows: typed with the keyboard.
@@ -75,6 +78,8 @@ back.
 | `anisotropy` | `1` to `16` (not on PS Vita) | Windows 16, PS3 4 |
 | `rumble` | `off`, `low`, `high` | high |
 | `adhoc` (PS Vita) | `auto`, `on`, `off`: network play over wireless ad-hoc | auto |
+| `resolution` (Windows) | `auto` (the screen's own) or `WIDTHxHEIGHT`, e.g. `1920x1080` | auto |
+| `language` | `game` (the game folder's `nfs3.ini`), `english`, `german`, `french`, `spanish`, `italian`, `swedish`: the game's text; speech follows where the game folder has it, else English | game |
 
 With `rumble = high` the pad also rumbles from the race itself, on top of the game's own force
 feedback: impacts and hard landings (large motor), tyre slip in skids and slides (small motor), and
@@ -139,7 +144,7 @@ jolts off the road. `low` halves the strength and keeps only the impacts.
 |---|---|
 | Windows | full speed (60 fps and more) |
 | PS3 | about 43 fps; faster with a shorter View Distance |
-| PS Vita | about 17-18 fps in v1.1; about 24-28 fps in the next release. Not yet 30 fps |
+| PS Vita | about 24-28 fps from v1.2 (about 17-18 fps in v1.1). Not yet 30 fps |
 
 **How the speed comes:**
 - The translated code is optimised by the recompiler:

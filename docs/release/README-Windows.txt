@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.1
+Need for Speed III: Hot Pursuit - native Windows port, v1.2
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -17,6 +17,9 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
        python import_disc.py import "D:\images\nfs3.cue" --patch "C:\Downloads\nfs3_modern_patch.7z" --out "C:\NFS3"
      The game folder is then C:\NFS3\<release name>\game.
 
+   The program checks that the folder's nfs3.exe is the Modern Patch's: an installed game without the
+   patch shows a message saying so.
+
 2. START THE GAME
 
    Start nfs3.exe with the game folder as its argument, for example with a shortcut whose target is:
@@ -24,7 +27,8 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    or let RecompLauncher (https://recomplauncher.com) do it: it reads recomplauncher.json and asks for
    the game folder.
 
-   Alt+Enter switches full screen. The window can be resized; the race follows its size.
+   Alt+Enter switches full screen. The window can be resized. The race is drawn at the screen's own
+   resolution (4K on a 4K screen) and scaled to the window; USER\port.txt can set another (resolution).
 
 3. CONTROLS
 
@@ -32,14 +36,17 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
      left stick  steer            RT / LT   gas / brake
      A  handbrake   B  camera     Y / X     shift up / down
      LB  horn       RB  reset car D-pad down / up   spike strip / lights
+     D-pad left / right  steer (full lock)
      Back  look behind            Start     pause
-   The game's Controls menu changes them. Controllers rumble with the game's force feedback.
+   The game's Controllers menu changes them: choose an action, then press the button, trigger or
+   stick to use. Pressing RT or LT there binds that trigger's own axis, so gas and brake work together.
+   Controllers rumble with the game's force feedback.
 
 4. SAVES AND LOG
 
    Settings, records, tournaments, replays and ghosts are kept in the USER folder beside nfs3.exe,
    with the log (nfs3.log). The game folder is never written to. USER\port.txt holds the port's own
-   options (anti-aliasing, filtering, rumble strength), explained inside.
+   options (resolution, anti-aliasing, filtering, rumble strength, text language), explained inside.
 
 5. NETWORK PLAY
 

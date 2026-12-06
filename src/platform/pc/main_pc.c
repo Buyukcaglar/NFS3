@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
         if (getenv("NFS3_BENCH_FRAMES")) rt_bench_frames = (uint32_t)atoi(getenv("NFS3_BENCH_FRAMES"));   /* core.c: records after N race frames */
         if (getenv("NFS3_FIXCLOCK")) rt_fixclock = 1;   /* frame-locked game clock (core.c) */
         { extern int thrash_worker_on; if (getenv("NFS3_WORKER")) thrash_worker_on = atoi(getenv("NFS3_WORKER")) != 0; }   /* driver worker (thrash.c) */
+        if (getenv("NFS3_PAR_SOUND")) rt_par_sound = atoi(getenv("NFS3_PAR_SOUND")) != 0;   /* sound mixer beside the game thread (sched.c) */
         if (getenv("NFS3_VJOB") && atoi(getenv("NFS3_VJOB"))) thrash_vjob = &thrash_vjob_cpu;   /* vertex jobs, run at once (testing the PS3's SPU path) */
         int i = 0;
         if (e && !strcmp(e, "1")) native_off = 1;
@@ -61,6 +62,19 @@ int main(int argc, char **argv) {
     }
     { void native_natlog_start(void); native_natlog_start(); }    /* NFS3_NATLOG (native.c) */
     if (getenv("NFS3_DET")) rt_det_start();        /* deterministic mode (core.c) */   /* exact timers (hex addresses) */
+    if (root && game_dir_ok(root)) {                 /* the right nfs3.exe: another one crashes at once */
+        char exe[1200];
+        snprintf(exe, sizeof exe, "%s/nfs3.exe", root);
+        if (rt_guest_exe_check(exe) > 0) {
+            const char *msg = "The nfs3.exe in this folder is not the one of the Modern Patch v1.6.1: this port runs "
+                              "only that one. It is probably the original game's or another patch's.\n\n"
+                              "Apply the Modern Patch v1.6.1 to this folder (or pick a folder that has it) and start "
+                              "again. See README.txt.";
+            fprintf(stderr, "%s\n", msg);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed III: Hot Pursuit", msg, NULL);
+            return 1;
+        }
+    }
     if (!root || !game_dir_ok(root)) {
         const char *msg = !root
             ? "Start this program with your game folder as its argument:\n\n  nfs3.exe \"C:\\Games\\Need for Speed III\"\n\n"

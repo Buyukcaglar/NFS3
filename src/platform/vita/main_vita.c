@@ -75,6 +75,8 @@ int main(void) {
         {   /* USER/split: split native loops over the game core and core 2 (native.c), for experiments */
             extern int native_split_on;
             if (stat(DATA_DIR "/USER/split", &st) == 0) native_split_on = 1;
+        /* USER/parsound: the game's sound mixer beside the game thread (sched.c rt_par_begin), for experiments */
+        if (stat(DATA_DIR "/USER/parsound", &st) == 0) rt_par_sound = 1;
         }
         {   /* USER/wake: the worker's wake threshold in queue words (thrash.c), for comparisons; kept until removed */
             extern uint32_t thrash_wake_words;
@@ -108,8 +110,8 @@ int main(void) {
         extern int thrash_worker_on;
         extern uint32_t thrash_wake_words;
         extern int native_split_on;
-        rt_log("switches: fixclock %d, det %d, prof %d, timers %d, worker %d (wake %u words), split %d, graphics A/B %d, native A/B %d, schedtest %d, API trace %d",
-               rt_fixclock, x86_det, rt_prof_on(), rt_prof_timers_on(), thrash_worker_on, (unsigned)thrash_wake_words, native_split_on, rt_ab, rt_nat_ab[0] != 0, rt_sched_test, g_log_api);
+        rt_log("switches: fixclock %d, det %d, prof %d, timers %d, worker %d (wake %u words), split %d, parsound %d, graphics A/B %d, native A/B %d, schedtest %d, API trace %d",
+               rt_fixclock, x86_det, rt_prof_on(), rt_prof_timers_on(), thrash_worker_on, (unsigned)thrash_wake_words, native_split_on, rt_par_sound, rt_ab, rt_nat_ab[0] != 0, rt_sched_test, g_log_api);
     }
     g_arena_size = 112u * 1024u * 1024u;
     snprintf(g_user_root, sizeof g_user_root, "%s", DATA_DIR "/USER");   /* saves apart from the game files */

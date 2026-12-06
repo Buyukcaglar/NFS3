@@ -689,6 +689,13 @@ static int ini_fixed(const char *file, const char *section, const char *key, cha
     }
     if (!ieq(base, "nfs3.ini") || !ieq(section, "NFS3")) return 0;
     if (ieq(key, "ThrashDriver")) { snprintf(out, outsz, "native"); return 1; }
+    if (ieq(key, "Language")) {     /* port.txt language: one of the game's six, else nfs3.ini's own */
+        static const char *const langs[] = {"english", "german", "french", "spanish", "italian", "swedish"};
+        const char *want = rt_cfg_str("language", "game");
+        for (i = 0; i < sizeof langs / sizeof langs[0]; i++)
+            if (ieq(want, langs[i])) { snprintf(out, outsz, "%s", langs[i]); return 1; }
+        return 0;
+    }
     for (i = 0; i < sizeof g_ini_fixed / sizeof g_ini_fixed[0]; i++)
         if (ieq(key, g_ini_fixed[i].key)) { snprintf(out, outsz, "%s", g_ini_fixed[i].value); return 1; }
     return 0;

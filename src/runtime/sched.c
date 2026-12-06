@@ -38,6 +38,9 @@ typedef struct GThread {
     void (*body)(struct GThread *);
     uint32_t handle, entry, param, exit_code;
     int done, killed, suspend, priority;
+    volatile int par;                   /* in a parallel region: runs without the run token */
+    int par_core;                       /* rt_par_core_hook has placed it */
+    uint64_t par_t0;
     /* current wait */
     int wait;
     uint32_t deadline;                  /* plat_ticks_ms value; only if timed */
@@ -97,7 +100,7 @@ static void acquire(uint32_t h, GThread *t) {
 /* Can t run now? If so, complete its wait (taking the objects it waited for). */
 static int try_complete(GThread *t) {
     uint32_t i;
-    if (t->done || t->suspend) return 0;
+    if (t->done || t->suspend || t->par) return 0;
     switch (t->wait) {
     case W_NONE: return 1;
     case W_SLEEP:
@@ -161,6 +164,7 @@ static void reschedule(GThread *self) {
         }
         /* nothing can run: wait for the earliest timeout */
         if (rt_idle_hook) rt_idle_hook();
+        if (rt_npar && (int32_t)(wake - now) > 1) wake = now + 1;   /* a parallel thread may want the token back soon */
         if ((int32_t)(wake - now) > 0) {
             uint64_t s0 = plat_ticks_us();
             plat_sleep_ms(wake - now);
@@ -181,9 +185,82 @@ void rt_yield(Cpu *c) {
 void rt_preempt_point(Cpu *c) {
     uint64_t now;
     if (x86_det) return;                /* det mode switches at call sites (x86_det_tick) */
+    if (rt_npar && self_of(c) && self_of(c)->par) return;   /* no token to hand on */
     now = plat_ticks_us();
     if (!g_tok_t0) g_tok_t0 = now;      /* the first thread got the token without a switch */
     else if (now - g_tok_t0 >= rt_slice_us) { g_forced++; rt_yield(c); }
+}
+
+/* ---- parallel regions (rt.h) ------------------------------------------------------------------
+ * The thread in a region holds no token: try_complete never picks it, its preemption points do
+ * nothing, and it touches none of this file's tables. It leaves by marking itself runnable and
+ * waiting on its semaphore like any thread handed the token; the token holder sees it at its next
+ * switch (forced after rt_slice_us, or a blocking call; the idle loop polls every 1 ms meanwhile).
+ * Only the region's own fields (par, wait) are written by the thread outside, each before a barrier,
+ * in the order the token holder reads them. */
+int rt_par_sound;
+volatile int rt_npar;
+void (*rt_par_core_hook)(void);
+static uint64_t g_par_us;
+static uint32_t g_par_n, g_par_none;
+
+static int par_handoff(GThread *self) {         /* the token to another runnable thread: 1 if done */
+    int me = 0, i;
+    for (i = 0; i < g_nthreads; i++) if (g_threads[i] == self) me = i;
+    for (i = 1; i < g_nthreads; i++) {
+        GThread *t = g_threads[(me + i) % g_nthreads];
+        if (!try_complete(t)) continue;
+        { uint64_t n = plat_ticks_us(); if (g_tok_t0) self->busy_us += n - g_tok_t0; self->par_t0 = n; g_tok_t0 = n; }
+        self->wait = W_NONE;
+        self->par = 1;
+        __sync_fetch_and_add(&rt_npar, 1);
+        __sync_synchronize();
+        g_cur = t;
+        g_switches++;
+        g_post_us = plat_ticks_us();
+        plat_sem_post(t->sem);
+        return 1;
+    }
+    return 0;
+}
+
+static void par_rejoin(GThread *self) {         /* back under the token (waits for it) */
+    uint64_t d = plat_ticks_us() - self->par_t0;
+    self->busy_us += d;                         /* sched_stats counts it as the thread's own */
+    g_par_us += d; g_par_n++;                   /* written only here, by the one thread in a region */
+    self->wait = W_NONE;
+    __sync_synchronize();
+    self->par = 0;
+    __sync_fetch_and_sub(&rt_npar, 1);
+    __sync_synchronize();
+    plat_sem_wait(self->sem);                   /* the holder's reschedule hands it over */
+    __sync_synchronize();
+    if (self->killed) longjmp(self->exit_jb, 1);
+}
+
+void rt_par_begin(Cpu *c) {
+    GThread *t = self_of(c);
+    if (!rt_par_sound || x86_det || !t || g_cur != t || g_nthreads < 2) return;
+    /* 2026-12-06, Vita: unplaced, the region shared core 0 with the game thread and gained nothing */
+    if (!t->par_core) { t->par_core = 1; if (rt_par_core_hook) rt_par_core_hook(); }
+    if (!par_handoff(t)) g_par_none++;          /* nobody else can run: stay under the token */
+}
+
+void rt_par_end(Cpu *c) {
+    GThread *t = self_of(c);
+    if (t && t->par) par_rejoin(t);
+}
+
+int rt_par_pause(Cpu *c) {
+    GThread *t = self_of(c);
+    if (!t || !t->par) return 0;
+    par_rejoin(t);
+    return 1;
+}
+
+void rt_par_resume(Cpu *c) {
+    GThread *t = self_of(c);
+    if (t && g_cur == t && !t->par && !par_handoff(t)) g_par_none++;
 }
 
 static uint32_t block(Cpu *c, int kind, uint32_t ms) {
@@ -228,6 +305,11 @@ void sched_stats(void) {
     rt_log("sched: busy%s; idle %u ms; %u switches (%u forced), handoff avg %u us", buf, (unsigned)(g_idle_us / 1000), g_switches,
            g_forced, g_nlat ? (unsigned)(g_lat_us / g_nlat) : 0u);
     g_idle_us = 0; g_switches = g_forced = 0; g_lat_us = 0; g_nlat = 0;
+    if (rt_par_sound) {
+        rt_log("sched: parallel %u regions, %u ms beside the token holder; %u times nobody else could run",
+               g_par_n, (unsigned)(g_par_us / 1000), g_par_none);
+        g_par_us = 0; g_par_n = g_par_none = 0;
+    }
     if (rt_sched_test) {                /* A/B test: modes 0..3 = (spread, 1 ms) (one core, 1 ms) (spread, 4 ms) (one core, 4 ms) */
         static uint32_t n;
         int mode = (int)((++n / 2) % 4);

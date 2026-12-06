@@ -184,6 +184,27 @@ static int g_ndevs;
 static uint32_t g_vt_di, g_vt_dev, g_vt_eff;
 static uint8_t g_keys[256];
 static InputPad g_pads[2];
+/* The Controllers screen's "Enter new control" prompt (0x43be40) reads the joystick every frame until a
+ * button, axis or the D-pad moves, waits for its release, keeps it (0x5f3d94) and then sends itself
+ * Enter to take it. Two things broke it for the pad, which also works the menus through keys
+ * (pump_key_msgs):
+ * - the button that opened the prompt (cross, posting Enter) was still held at the first read, so the
+ *   prompt kept that button and its Enter then went nowhere: the prompt hung, reading nothing more;
+ * - while it waited, cross, circle and start posted Enter and Esc instead of reaching the game.
+ * So in the menus a pad button whose key went out is hidden from the joystick until released
+ * (g_menu_held), and while the prompt reads (g_remap_ms: 0x4358f0 called from 0x43be40, which only
+ * that prompt calls) the pad posts no keys: every button, the D-pad and the sticks can be chosen. */
+static uint32_t g_menu_held;            /* pad 1 buttons posted as menu keys, still held */
+static uint32_t g_remap_ms;             /* the prompt's last joystick read */
+static int g_remap_seen;                /* it has read at least once */
+static int remap_waiting(void) { return g_remap_seen && !rt_race_display && plat_ticks_ms() - g_remap_ms < 250u; }
+/* the pad's buttons as the joystick reports them: in the menus without those held for menu keys; in
+ * the remap prompt without the triggers' button bits, so a trigger binds its analog axis */
+static uint32_t pad_buttons(const Dev *d) {
+    uint32_t b = g_pads[d->pad].buttons & (d->pad == 0 && !rt_race_display ? ~g_menu_held : ~0u);
+    if (remap_waiting()) b &= ~((1u << PAD_L2) | (1u << PAD_R2));
+    return b;
+}
 #define g_pad g_pads[0]
 
 static Dev *dev_of(uint32_t this_) {
@@ -198,8 +219,18 @@ static int32_t axis_value(Dev *d, int a) {
     int trigger = a == 2 || a == 5;
     const InputPad *p = &g_pads[d->pad];
     switch (a) {
-    case 0: v = p->lx / 32768.0f; break;
-    case 1: v = (p->l2 - p->r2) / 255.0f; break;   /* pedals: R2 pushes up (gas), L2 down (brake) */
+    case 0: {   /* steering: the left stick, or in a race the D-pad's left and right (full lock) while
+                 * held; in the menus the D-pad stays the arrow keys alone (pump_key_msgs) */
+        int lf = rt_race_display && ((p->buttons >> PAD_LEFT) & 1), rt = rt_race_display && ((p->buttons >> PAD_RIGHT) & 1);
+        v = lf != rt ? (lf ? -1.0f : 1.0f) : p->lx / 32768.0f;
+        break;
+    }
+    case 1:     /* pedals: R2 pushes up (gas), L2 down (brake). The remap prompt takes the first axis that
+                 * moves, and this one moves with either trigger: it reads centred there, so a trigger
+                 * pressed in the prompt binds its own axis (Z = L2, Rz = R2, full range from rest) and
+                 * gas and brake then work at the same time */
+        v = remap_waiting() ? 0.0f : (p->l2 - p->r2) / 255.0f;
+        break;
     case 2: v = p->l2 / 255.0f; break;
     case 3: v = p->rx / 32768.0f; break;
     case 4: v = p->ry / 32768.0f; break;
@@ -218,7 +249,7 @@ static int32_t axis_value(Dev *d, int a) {
 }
 
 static uint32_t pov_value(const Dev *d) {
-    uint32_t b = g_pads[d->pad].buttons;
+    uint32_t b = pad_buttons(d);
     int up = (b >> PAD_UP) & 1, dn = (b >> PAD_DOWN) & 1, lf = (b >> PAD_LEFT) & 1, rt = (b >> PAD_RIGHT) & 1;
     if (up && rt) return 4500;
     if (rt && dn) return 13500;
@@ -238,7 +269,7 @@ static uint32_t obj_value(Dev *d, int i) {
     case O_KEY: return g_keys[i] ? 0x80 : 0;
     case O_AXIS: return (uint32_t)axis_value(d, o.index);
     case O_POV: return pov_value(d);
-    default: return ((g_pads[d->pad].buttons >> o.index) & 1) ? 0x80 : 0;
+    default: return ((pad_buttons(d) >> o.index) & 1) ? 0x80 : 0;
     }
 }
 
@@ -279,6 +310,7 @@ static void pump_key_msgs(void) {
             if (!((pad.buttons ^ last) & b)) continue;
             if (pad.buttons & b) {
                 if (map[i].menus_only && rt_race_display) continue;
+                if (remap_waiting()) continue;          /* the prompt takes it as a joystick button */
                 win_post_key(map[i].dik, 1);
                 posted |= b;
             } else if (posted & b) {
@@ -288,6 +320,7 @@ static void pump_key_msgs(void) {
         }
         last = pad.buttons;
     }
+    g_menu_held = posted;
 }
 /* The front end's text edit (the player name: the One Player prompt and the Player 1 Name button)
  * reads typed characters from WM_CHAR only. Consoles have no keyboard, so while that edit is open
@@ -701,6 +734,10 @@ API(dev_Unacquire) { Dev *d = dev_of(ARG(0)); if (d) d->acquired = 0; RET(1, DI_
 API(dev_GetDeviceState) {
     Dev *d = dev_of(ARG(0));
     uint32_t size = ARG(1), out = ARG(2), k;
+    {   /* the remap prompt reading (see g_remap_ms): 0x4358f0's frame holds 0x43be40's return address */
+        uint32_t r = LD32(ESP + 0x28u);
+        if (r == 0x43be83u || r == 0x43bed1u) { g_remap_ms = plat_ticks_ms(); g_remap_seen = 1; }
+    }
     if (!d) RET(3, DIERR_INVALIDPARAM);
     if (!d->acquired) RET(3, DIERR_NOTACQUIRED);
     sample();

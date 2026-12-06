@@ -87,6 +87,18 @@ int rt_prof_on(void);                           /* the sampling profiler runs */
 void rt_prof_timers(const char *list);          /* exact timers for these functions (hex, comma-separated) */
 int rt_prof_timers_on(void);
 struct Cpu *rt_running_cpu(void);               /* the guest thread holding the run token (sched.c) */
+/* Parallel regions (sched.c): the calling thread gives the run token to another runnable thread and
+ * goes on without it, beside it, until rt_par_end takes the token back. For code the game itself
+ * guards with its own lock (the sound service, eacsnd.c). Off unless rt_par_sound; never in
+ * deterministic mode; begin does nothing when no other thread can run. Imports called meanwhile
+ * take the token back for the call (rt_par_pause / rt_par_resume, core.c x86_icall). */
+extern int rt_par_sound;
+extern void (*rt_par_core_hook)(void);          /* platform: put the calling thread on a free core (once, at its first region) */
+extern volatile int rt_npar;                    /* threads in a parallel region now */
+void rt_par_begin(struct Cpu *c);
+void rt_par_end(struct Cpu *c);
+int rt_par_pause(struct Cpu *c);                /* 1: c was parallel and now holds the token */
+void rt_par_resume(struct Cpu *c);
 /* Frame statistics (always on): call at the start of each present with the game thread's work time
  * since the previous present returned; vblanks = how many vblanks the previous frame stayed on screen
  * (0 = unknown). Every 300 frames logs a `frames:` line with percentiles and the over-budget count. */
@@ -137,6 +149,8 @@ uint32_t rt_get_last_error(void);
 
 /* guest path -> host path; returns 0 if the path is outside the game tree */
 int rt_host_path(const char *guest, char *out, size_t outsz);
+/* 0: path is the Modern Patch v1.6.1 nfs3.exe this port was translated from; 1: another file; -1: none */
+int rt_guest_exe_check(const char *path);
 
 /* ---- handles ---------------------------------------------------------------------- */
 enum { H_FREE = 0, H_FILE, H_FIND, H_EVENT, H_MUTEX, H_THREAD, H_MODULE, H_STD, H_MAPPING, H_HEAP };

@@ -1,7 +1,7 @@
 """Unattended Vita race benchmark through vwagent (C:/Projects/VitaWorks/vwagent, host/vwa.py).
 
   python -I tools/vita/bench.py --clock fixed|free [--secs 120] [--frames N] [--ab | --nat-ab ADDR,...]
-         [--worker | --no-worker] [--split] [--gpuprobe] [--no-shots] [--no-close] [--tag NAME]
+         [--worker | --no-worker] [--split] [--parsound] [--gpuprobe] [--no-shots] [--no-close] [--tag NAME]
 
 Wakes and unlocks the console, (re)starts NFS300001, skips the intro and picks One Player > Single
 Race > RACE (the saved single race: car, track, laps), waits until the game log shows the race mode,
@@ -108,6 +108,7 @@ def main():
     ap.add_argument('--worker', action='store_true', help='draw on the driver worker thread (USER/worker 1 for the run; the Vita default since 2026-12-04)')
     ap.add_argument('--wake', type=int, help="the worker's wake threshold in queue words (USER/wake for the run; default 8192)")
     ap.add_argument('--split', action='store_true', help='split native loops over two cores (USER/split for the run; native.c; off by default)')
+    ap.add_argument('--parsound', action='store_true', help="the game's sound mixer beside the game thread (USER/parsound for the run; sched.c; off by default)")
     ap.add_argument('--no-worker', action='store_true', help='draw on the game thread (USER/worker 0 for the run), to compare with the worker')
     ap.add_argument('--clock', choices=('fixed', 'free', 'det'), required=True)
     ap.add_argument('--shot-frame', type=int, default=0, help='save race frame N (USER/shot race@N); with --clock det the same frame in every run')
@@ -129,7 +130,7 @@ def main():
     lease.__enter__()
     U = console.DATA + '/USER/'
     saved = {}
-    for name in ('ab', 'worker', 'split', 'nosplit', 'wake', 'fixclock', 'det', 'shot', 'gpuprobe', 'nodrawtime', 'fpsys', 'benchframes', 'prof', 'keys.txt', 'frames.csv'):
+    for name in ('ab', 'worker', 'split', 'parsound', 'nosplit', 'wake', 'fixclock', 'det', 'shot', 'gpuprobe', 'nodrawtime', 'fpsys', 'benchframes', 'prof', 'keys.txt', 'frames.csv'):
         saved[name] = a.get(U + name) if a.exists(U + name) else None
     try:
         run(a, a_)
@@ -137,7 +138,7 @@ def main():
         bad = []
         try:
             if not a_.no_close and TITLE in a.running():
-                a.close(TITLE)
+                close_title(a)
         except Exception as e:
             bad.append('close (%s)' % type(e).__name__)
         for name, data in saved.items():
@@ -154,13 +155,36 @@ def main():
         lease.__exit__(None, None, None)
 
 
+def close_title(a):
+    """a.close(TITLE), also with vwagent 0.4.0, whose close() raises CompletionTimeout when it cannot
+    confirm the app ended (0.3.0 returned silently): then the title must be gone from running()."""
+    try:
+        a.close(TITLE)
+    except Exception as e:
+        if type(e).__name__ != 'CompletionTimeout':
+            raise
+        time.sleep(3)
+        if TITLE in a.running():
+            raise
+
+
+def launch_title(a):
+    """a.launch(TITLE); a CompletionTimeout (vwagent 0.4.0) is left to wait_foreground to settle."""
+    try:
+        return a.launch(TITLE)
+    except Exception as e:
+        if type(e).__name__ != 'CompletionTimeout':
+            raise
+        return 'launch not confirmed by the agent (CompletionTimeout); waiting for the title'
+
+
 def run(a, a_):
     a.raw('screen on')
     time.sleep(1.5)
     if a.lock_screen_showing():
         a.unlock()
     if TITLE in a.running():
-        a.close(TITLE)
+        close_title(a)
     if a_.nat_ab:
         a.put(a_.nat_ab.encode(), console.DATA + '/USER/ab')
     elif a_.ab or a_.ab_new:
@@ -177,6 +201,10 @@ def run(a, a_):
         a.put(b'1', console.DATA + '/USER/split')
     elif a.exists(console.DATA + '/USER/split'):
         a.rm(console.DATA + '/USER/split')
+    if a_.parsound:
+        a.put(b'1', console.DATA + '/USER/parsound')
+    elif a.exists(console.DATA + '/USER/parsound'):
+        a.rm(console.DATA + '/USER/parsound')
     if a_.worker or a_.no_worker:   # the build's default (worker on since 2026-12-04) when neither
         a.put(b'0' if a_.no_worker else b'1', console.DATA + '/USER/worker')
     elif a.exists(console.DATA + '/USER/worker'):
@@ -201,7 +229,7 @@ def run(a, a_):
         a.put(b'0:206+36000', console.DATA + '/USER/keys.txt')   # the autopilot, from the start (read once)
     if a_.prof:
         a.put(b'', console.DATA + '/USER/prof')                  # read once at start
-    print(a.launch(TITLE))
+    print(launch_title(a))
     a.wait_foreground(TITLE, timeout=60)
     # the log is new once the game has started; the menus come in mode 1
     time.sleep(5)
@@ -209,7 +237,7 @@ def run(a, a_):
     if a_.clock == 'det':
         t = wait_log(a, r'race frame %d captured' % a_.shot_frame, 1500, poll=10.0)
         print('race frame %d captured after %.0f s' % (a_.shot_frame, t))
-        a.close(TITLE)
+        close_title(a)
         rp = console.DATA + '/USER/shot_race%d.bmp' % a_.shot_frame
         lp = os.path.join(ROOT, '_work', 'vita', 'bench_%s_race%d.bmp' % (a_.tag, a_.shot_frame))
         open(lp, 'wb').write(a.get(rp))
@@ -244,13 +272,13 @@ def run(a, a_):
             shot(a, 'bench_drive_%d' % (a_.secs - left))
     shot(a, 'bench_end')
     if not a_.no_close:
-        a.close(TITLE)
+        close_title(a)
     text = log_text(a)
     out = os.path.join(ROOT, '_work', 'vita', 'bench_%s.log' % a_.tag)
     open(out, 'w', encoding='utf-8').write(text)
     cmd = [sys.executable, '-I', os.path.join(ROOT, 'tools', 'bench_manifest.py'), '--platform', 'vita', '--log', out, '--label', a_.tag,
-           '--scenario', 'single race, autopilot, clock %s, frames %s, secs %d, ab %s, worker %s, split %s, wake %s, gpuprobe %s, screenshots %s'
-           % (a_.clock, a_.frames or 'by time', a_.secs, a_.nat_ab or a_.ab, 'off' if a_.no_worker else 'on' if a_.worker else 'default', 'on' if a_.split else 'off', a_.wake or 'default', a_.gpuprobe, SHOTS),
+           '--scenario', 'single race, autopilot, clock %s, frames %s, secs %d, ab %s, worker %s, split %s, parsound %s, wake %s, gpuprobe %s, screenshots %s'
+           % (a_.clock, a_.frames or 'by time', a_.secs, a_.nat_ab or a_.ab, 'off' if a_.no_worker else 'on' if a_.worker else 'default', 'on' if a_.split else 'off', 'on' if a_.parsound else 'off', a_.wake or 'default', a_.gpuprobe, SHOTS),
            '--out', out[:-4] + '.json']
     for name, flag in (('frames.csv', '--frames'), ('fedata/config/config.dat', '--config'), ('port.txt', '--options')):
         rp = console.DATA + '/USER/' + name

@@ -1,7 +1,7 @@
-Need for Speed III: Hot Pursuit - native PS Vita port, v1.1
+Need for Speed III: Hot Pursuit - native PS Vita port, v1.2
 https://github.com/Buyukcaglar/NFS3
 
-NFS3-v1.1-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
+NFS3-v1.2-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
 program and contains none of the game's data: you need your own copy of Need for Speed III: Hot
 Pursuit (a PC disc) and the free Modern Patch v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 
@@ -30,8 +30,9 @@ NEEDS: a PS Vita or PlayStation TV with HENkaku/Enso and VitaShell, about 500 MB
      triangle / cross  shift up / down        circle  camera
      L  reset car                 D-pad down / up  spike strip / lights
      Select  look behind          Start  pause
-   The game's Controls menu changes them. On a PlayStation TV, a DUALSHOCK 3 or 4 rumbles with the
-   game's force feedback. Player names are typed with the system keyboard.
+   The game's Controllers menu changes them: choose an action, then press what to use. On a
+   PlayStation TV, a DUALSHOCK 3 or 4 rumbles with the game's force feedback. Player names are
+   typed with the system keyboard.
 
 4. GOOD TO KNOW
 
@@ -42,7 +43,8 @@ NEEDS: a PS Vita or PlayStation TV with HENkaku/Enso and VitaShell, about 500 MB
      your network (Wi-Fi); the same screen joins this port's room in the nfs3.xyz lobby for online
      races.
    - Quit to System returns to LiveArea.
-   - Port options (anti-aliasing, rumble strength, ad-hoc) are in USER/port.txt, explained inside.
+   - Port options (anti-aliasing, rumble strength, ad-hoc, text language) are in USER/port.txt,
+     explained inside.
    - With no Wi-Fi access point connected, network play runs over ad-hoc between nearby PS Vitas.
 
 Need for Speed III: Hot Pursuit is (c) Electronic Arts. This project is unaffiliated with Electronic

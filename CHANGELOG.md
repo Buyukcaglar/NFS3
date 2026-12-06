@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2: 2026-12-07
+
+- **PS Vita about 24-28 fps** (was about 17-18): drawing on a second core, profile-guided build with
+  link-time optimisation.
+- **Windows race resolution:** the screen's own (4K on a 4K screen), option `resolution`.
+- **Text language option** `language` on every platform.
+- **D-pad steering** in a race on every platform (#2).
+- **Controller remapping fixed** (#5): any button, the D-pad, a stick or a trigger can be bound; a
+  trigger binds its own analog axis, so gas and brake work together.
+- **Wrong `nfs3.exe`** (not the Modern Patch's) gives a message instead of a crash (#3, #4).
+- **PS Vita:** exact floating point (flush-to-zero off).
+- **Distant trees:** no lines at the edges of far tree sprites.
+- **PS3:** anti-aliasing costs almost no frame rate (tiled, compressed targets); still off by default.
+
 ## 1.1: 2026-12-03
 
 - **Port options file** `USER/port.txt`, written with explanations on the first start (delete it to

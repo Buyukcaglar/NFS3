@@ -16,6 +16,11 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.2**, 2026-12-07: faster on PS Vita, controller remapping fixed, D-pad steering, the screen's
+  own resolution on Windows (4K), a language option, and a clear message instead of a crash when the
+  game folder's `nfs3.exe` is not the Modern Patch's.
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.2),
+  [notes](docs/RELEASE_NOTES_v1.2.md).
 - **v1.1**, 2026-12-03: anti-aliasing, mipmaps and anisotropic filtering, rumble strength and race
   rumble, split screen on PS3, ad-hoc on PS Vita.
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.1),
@@ -27,7 +32,8 @@ no emulator and no Windows compatibility layer.
 ## What it does
 
 - **Native screen sizes and widescreen:**
-  - The race runs at 1920x1080 on PS3, 960x544 on PS Vita and at the window's size on Windows.
+  - The race runs at 1920x1080 on PS3, 960x544 on PS Vita and at the screen's own resolution on Windows
+    (4K on a 4K screen; option `resolution`).
   - It keeps the Modern Patch's widescreen field of view and HUD.
 - **Graphics:**
   - Every Modern Patch graphics option works, and all of them start at their highest.
@@ -49,7 +55,7 @@ Full list: [docs/FEATURES.md](docs/FEATURES.md).
 | | Windows | PlayStation 3 | PS Vita |
 |---|---|---|---|
 | Resolution | window size (any) | 1920x1080 | 960x544 |
-| Frame rate at the highest settings | full speed | about 43 fps (faster with a shorter View Distance) | about 17-18 fps in v1.1; about 24-28 fps in the next release (below 30 fps) |
+| Frame rate at the highest settings | full speed | about 43 fps (faster with a shorter View Distance) | about 24-28 fps from v1.2 (below 30 fps) |
 | Needs | Windows 10 or later, OpenGL 2.1 | homebrew-enabled firmware (CFW or HEN) | HENkaku/Ensō |
 
 ## Install
@@ -58,9 +64,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.1-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.1-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.2-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.2-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.2-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 
