@@ -206,3 +206,7 @@ int input_pads(void) { return 1; }
 void input_poll_pad2(InputPad *pad) { memset(pad, 0, sizeof *pad); }
 void input_split(int on) { (void)on; }
 void input_rumble2(float large, float small) { (void)large; (void)small; }
+
+/* no steering wheels on the Vita */
+int input_wheel(void) { return 0; }
+void input_wheel_fx(const WheelFx *fx) { (void)fx; }

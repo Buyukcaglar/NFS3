@@ -2,7 +2,8 @@
  * slot 2 when a webMAN virtual pad holds slot 1), with pressure-sensitive L2/R2 as analog triggers,
  * and its two rumble motors (DualShock 3) for the game's force feedback. Split screen: the second
  * connected controller is player 2's (input_poll_pad2); while the game uses player 2's joystick it
- * is left out of the merge. No keyboard, apart from
+ * is left out of the merge. A Logitech wheel on USB (wheel_ps3.c) adds to player 1's pad: steering,
+ * pedals, buttons, and real forces instead of rumble. No keyboard, apart from
  * the test key script: USER/keys.txt, read once at start-up and removed (keyq.h; times count from
  * the first poll). */
 #include <io/pad.h>
@@ -19,6 +20,7 @@
 #include "keyq.h"
 #include "plat.h"
 #include "rt.h"
+#include "wheel_ps3.h"
 
 #define KEYS_FILE "/dev_hdd0/game/NFS300001/USRDIR/USER/keys.txt"
 static uint32_t g_t0;
@@ -48,6 +50,7 @@ static void ensure_init(void) {
         rt_log("input: %s after %u ms", any ? "pad connected" : "no pad", plat_ticks_ms() - t);
     }
     g_t0 = rt_guest_ms();
+    if (!x86_det) wheel_init();         /* deterministic mode: the key script alone */
     if ((f = fopen(KEYS_FILE, "r")) != NULL) {
         static char spec[8192];
         size_t n = fread(spec, 1, sizeof spec - 1, f);
@@ -125,6 +128,25 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
             if (q->r2 > m.r2) m.r2 = q->r2;
             if (abs(q->lx) + abs(q->ly) > abs(m.lx) + abs(m.ly)) { m.lx = q->lx; m.ly = q->ly; }
             if (abs(q->rx) + abs(q->ry) > abs(m.rx) + abs(m.ry)) { m.rx = q->rx; m.ry = q->ry; }
+        }
+        {   /* the wheel: steering where it turns further than the stick is pushed, the pedals where they
+             * press further than the triggers; the paddles shift (triangle up, square down as on the pad),
+             * its L2 / R2 buttons are L1 / R1 (horn, reset), the rest as the pad's */
+            wheel_input wh;
+            if (wheel_poll(&wh)) {
+                int sx = wh.steer * 32767 / 1000;
+                uint8_t gas = (uint8_t)(wh.gas * 255.0f + 0.5f), brk = (uint8_t)(wh.brake * 255.0f + 0.5f);
+                m.connected = 1;
+                if (abs(sx) > abs(m.lx)) m.lx = (int16_t)sx;
+                if (gas > m.r2) m.r2 = gas;
+                if (brk > m.l2) m.l2 = brk;
+#define W(f, bit) if (wh.f) m.buttons |= 1u << (bit)
+                W(cross, PAD_CROSS); W(circle, PAD_CIRCLE); W(square, PAD_SQUARE); W(triangle, PAD_TRIANGLE);
+                W(r1, PAD_TRIANGLE); W(l1, PAD_SQUARE); W(l2, PAD_L1); W(r2, PAD_R1);
+                W(select, PAD_SELECT); W(start, PAD_START); W(l3, PAD_L3); W(r3, PAD_R3);
+                W(up, PAD_UP); W(down, PAD_DOWN); W(left, PAD_LEFT); W(right, PAD_RIGHT);
+#undef W
+            }
         }
         {   /* the keyboard has the pad, and after it closes the pad stays released until every button is
              * let go: the Cross that confirmed it must not also act on the menu behind */

@@ -1,5 +1,6 @@
-/* PC reference build input: SDL keyboard and the first two SDL game controllers (the second for
- * player 2 in split screen).
+/* PC reference build input: SDL keyboard, the first two SDL game controllers (the second for
+ * player 2 in split screen), and one steering wheel or other joystick that is not a game controller
+ * (player 1's, merged with the first controller), with force feedback through SDL_Haptic.
  * Events arrive on the render thread (gfx_gl.c owns the window); the game reads the state from
  * its own threads, so everything here is under one mutex. */
 #include <SDL2/SDL.h>
@@ -14,6 +15,36 @@
 static SDL_mutex *g_m;
 static SDL_GameController *g_pad, *g_pad2;
 static int g_script_loaded;
+
+/* ---- the wheel (or joystick) -------------------------------------------------------------------
+ * Any joystick SDL has no game-controller mapping for, and any that SDL knows as a wheel (those are
+ * never taken as controllers). Axes, read with USER/port.txt (wheel_* keys):
+ *   steering   wheel_steer (axis number, default 0). A wheel turns wheel_rotation degrees lock to lock
+ *              (what its driver is set to, Logitech G HUB and others: usually 900); the game's full
+ *              lock is at wheel_lock degrees (default 270), so the steering is not a 900 degree crawl.
+ *              A joystick that is not a wheel steers with its whole axis.
+ *   pedals     an axis that rests at one end of its range when the wheel comes is a pedal; in axis
+ *              order the first is the accelerator and the second the brake (Logitech and most others:
+ *              Y and Rz). wheel_gas / wheel_brake (axis numbers) choose them. Each counts from the end
+ *              it rests at. With no pedal axes, axis 1 is a lever (forward accelerates, back brakes),
+ *              as a joystick's Y.
+ *   buttons    wheel_buttons: the pad button each wheel button stands for, in order (cross, circle,
+ *              square, triangle, l1, r1, l2, r2, select, start, l3, r3, up, down, left, right or
+ *              none). The default suits Logitech's G29 / G920 layout: the right paddle shifts up and
+ *              the left one down, as triangle and square do on the pad. The hat is the D-pad. */
+static SDL_Joystick *g_wheel;
+static SDL_Haptic *g_haptic;
+static int g_wheel_is_wheel, g_wheel_steer, g_wheel_gas = -1, g_wheel_brake = -1, g_wheel_lever = -1;
+static int g_wheel_rest[16];            /* each axis's resting end: +32767, -32768, or 0 (centred) */
+static float g_wheel_scale = 1.0f;      /* steering: axis value times this is the game's -1..1 */
+static int8_t g_wheel_map[32];          /* wheel button -> PAD_* bit, -1 none */
+static int g_haptic_fx[4] = {-1, -1, -1, -1};   /* SDL effects: spring, two waves, knock */
+static int g_haptic_run[4];             /* running (not every device reports an effect's status) */
+static unsigned g_haptic_ok;            /* SDL_HapticQuery */
+static int g_haptic_emulate;            /* no spring: one constant force worked out at each poll */
+static WheelFx g_fx;
+static uint32_t g_wheel_log;
+static int g_wheel_virtual;             /* the test wheel (NFS3_TEST_WHEEL) */
 
 /* the test key script, NFS3_KEYS (keyq.h); times count from SDL_Init */
 static void script_run(void) {           /* under g_m */
@@ -61,7 +92,231 @@ static uint8_t dik_of(SDL_Scancode s) {
 
 void input_sdl_init(void) {
     g_m = SDL_CreateMutex();
-    SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC);
+    if (getenv("NFS3_TEST_WHEEL")) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   /* test runs: no focused window */
+    SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC);
+    /* tests: NFS3_TEST_WHEEL=steer,accelerator,brake (-1..1, 0..1, 0..1) attaches a virtual wheel
+     * (steering, two pedals resting at +32767) that is held there from 5 s after start */
+    if (getenv("NFS3_TEST_WHEEL") && !x86_det) {
+        SDL_VirtualJoystickDesc d;
+        SDL_zero(d);
+        d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
+        d.type = SDL_JOYSTICK_TYPE_WHEEL; d.naxes = 3; d.nbuttons = 12; d.nhats = 1;
+        d.vendor_id = 0x046d; d.product_id = 0xc24f; d.name = "Test wheel";
+        if (SDL_JoystickAttachVirtualEx(&d) < 0) rt_log("input: test wheel: %s", SDL_GetError());
+    }
+}
+
+static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
+    const char *t = getenv("NFS3_TEST_WHEEL");
+    float st = 0, gas = 0, brk = 0;
+    if (!t || !g_wheel_virtual) return;
+    if (!start) {
+        if (SDL_GetTicks() < 5000) return;
+        sscanf(t, "%f,%f,%f", &st, &gas, &brk);
+    }
+    SDL_JoystickSetVirtualAxis(j, 0, (Sint16)(st * 32767));
+    SDL_JoystickSetVirtualAxis(j, 1, (Sint16)(32767 - gas * 65535));
+    SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(32767 - brk * 65535));
+    SDL_JoystickUpdate();                /* the test runs on the game thread: apply the values now */
+}
+
+static int pad_bit_of(const char *n) {
+    static const char *const names[PAD_COUNT] = {
+        "cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2",
+        "select", "start", "l3", "r3", "up", "down", "left", "right",
+    };
+    int i;
+    for (i = 0; i < PAD_COUNT; i++) if (!SDL_strcasecmp(n, names[i])) return i;
+    return -1;
+}
+
+static void wheel_buttons(void) {        /* g_wheel_map from wheel_buttons */
+    /* G29 / G920 on Windows: cross, square, circle, triangle, right paddle, left paddle, R2, L2,
+     * share, options, R3, L3 (a G920: A, B, X, Y, paddles, menu, view, RSB, LSB, Xbox) */
+    const char *def = g_wheel_is_wheel ? "cross,square,circle,triangle,triangle,square,r2,l2,select,start,r3,l3"
+                                       : "cross,circle,triangle,square,l1,r1,down,up,select,start,l3,r3,l2,r2,left,right";
+    const char *v = rt_cfg_str("wheel_buttons", def);
+    char buf[256], *t, *save = NULL;
+    int i = 0;
+    memset(g_wheel_map, -1, sizeof g_wheel_map);
+    SDL_strlcpy(buf, v, sizeof buf);
+    for (t = SDL_strtokr(buf, ", ", &save); t && i < 32; t = SDL_strtokr(NULL, ", ", &save), i++)
+        g_wheel_map[i] = (int8_t)pad_bit_of(t);
+}
+
+static void haptic_close(void) {         /* under g_m */
+    int k;
+    if (!g_haptic) return;
+    SDL_HapticStopAll(g_haptic);
+    for (k = 0; k < 4; k++) if (g_haptic_fx[k] >= 0) SDL_HapticDestroyEffect(g_haptic, g_haptic_fx[k]);
+    for (k = 0; k < 4; k++) g_haptic_fx[k] = -1, g_haptic_run[k] = 0;
+    SDL_HapticClose(g_haptic);
+    g_haptic = NULL;
+}
+
+static void wheel_close(void) {          /* under g_m */
+    haptic_close();
+    if (g_wheel) SDL_JoystickClose(g_wheel);
+    g_wheel = NULL;
+}
+
+static void wheel_open(int index) {      /* under g_m */
+    SDL_Joystick *j = SDL_JoystickOpen(index);
+    int n, a, axis_cfg;
+    Sint16 v;
+    if (!j) return;
+    g_wheel = j;
+    g_wheel_virtual = SDL_JoystickIsVirtual(index);
+    test_wheel(j, 1);
+    n = SDL_JoystickNumAxes(j);
+    g_wheel_is_wheel = SDL_JoystickGetType(j) == SDL_JOYSTICK_TYPE_WHEEL ||
+                       (SDL_JoystickName(j) && (SDL_strcasestr(SDL_JoystickName(j), "wheel") || SDL_strcasestr(SDL_JoystickName(j), "racing")));
+    g_wheel_steer = rt_cfg_int("wheel_steer", 0);
+    if (g_wheel_steer < 0 || g_wheel_steer >= n) g_wheel_steer = 0;
+    /* each axis's resting end: SDL's initial state where it has one, else the value now */
+    for (a = 0; a < n && a < 16; a++) {
+        if (!SDL_JoystickGetAxisInitialState(j, a, &v)) v = SDL_JoystickGetAxis(j, a);
+        g_wheel_rest[a] = a == g_wheel_steer ? 0 : v >= 24000 ? 32767 : v <= -24000 ? -32768 : 0;
+    }
+    g_wheel_gas = g_wheel_brake = g_wheel_lever = -1;
+    for (a = 0; a < n && a < 16; a++) {
+        if (!g_wheel_rest[a]) continue;
+        if (g_wheel_gas < 0) g_wheel_gas = a;
+        else if (g_wheel_brake < 0) g_wheel_brake = a;
+    }
+    if ((axis_cfg = rt_cfg_int("wheel_gas", -1)) >= 0 && axis_cfg < n) g_wheel_gas = axis_cfg;
+    if ((axis_cfg = rt_cfg_int("wheel_brake", -1)) >= 0 && axis_cfg < n) g_wheel_brake = axis_cfg;
+    if (g_wheel_gas < 0 && g_wheel_brake < 0 && n > 1) g_wheel_lever = 1;
+    for (a = 0; a < 16; a++)            /* a pedal chosen in port.txt that rested centred: count from its low end */
+        if ((a == g_wheel_gas || a == g_wheel_brake) && !g_wheel_rest[a]) g_wheel_rest[a] = 32767;
+    g_wheel_scale = 1.0f;
+    if (g_wheel_is_wheel) {
+        int rot = rt_cfg_int("wheel_rotation", 900), lock = rt_cfg_int("wheel_lock", 270);
+        if (rot >= 40 && lock >= 40 && lock < rot) g_wheel_scale = (float)rot / (float)lock;
+    }
+    wheel_buttons();
+    rt_log("input: %s \"%s\" (%04x:%04x): %d axes, %d buttons, %d hats; steering axis %d (x%.2f), %s",
+           g_wheel_is_wheel ? "wheel" : "joystick", SDL_JoystickName(j) ? SDL_JoystickName(j) : "?",
+           SDL_JoystickGetVendor(j), SDL_JoystickGetProduct(j), n, SDL_JoystickNumButtons(j), SDL_JoystickNumHats(j),
+           g_wheel_steer, (double)g_wheel_scale, g_wheel_lever >= 0 ? "axis 1 as a gas / brake lever" : "pedals:");
+    if (g_wheel_lever < 0) rt_log("input:   accelerator axis %d, brake axis %d", g_wheel_gas, g_wheel_brake);
+    /* forces */
+    g_haptic = SDL_JoystickIsHaptic(j) == SDL_TRUE ? SDL_HapticOpenFromJoystick(j) : NULL;
+    if (g_haptic) {
+        g_haptic_ok = SDL_HapticQuery(g_haptic);
+        g_haptic_emulate = !(g_haptic_ok & SDL_HAPTIC_SPRING) || !(g_haptic_ok & SDL_HAPTIC_SINE);
+        if (g_haptic_emulate && !(g_haptic_ok & SDL_HAPTIC_CONSTANT)) {
+            rt_log("input: the wheel has neither spring and sine nor constant force effects: no forces");
+            SDL_HapticClose(g_haptic); g_haptic = NULL;
+        } else {
+            if (g_haptic_ok & SDL_HAPTIC_AUTOCENTER) SDL_HapticSetAutocenter(g_haptic, 0);
+            if (g_haptic_ok & SDL_HAPTIC_GAIN) SDL_HapticSetGain(g_haptic, 100);
+            rt_log("input: force feedback on %d axes (effects %x)%s", SDL_HapticNumAxes(g_haptic), g_haptic_ok,
+                   g_haptic_emulate ? ": one constant force, worked out at each poll" : "");
+        }
+    } else rt_log("input: no force feedback (%s)", SDL_GetError());
+    memset(&g_fx, 0, sizeof g_fx);
+}
+
+/* ---- forces (under g_m) ---- */
+/* create, update, start or stop effect k; restart: start it again even if it runs (the knock, which
+ * ends by itself after its time) */
+static void fx_run(int k, SDL_HapticEffect *e, int on, int restart) {
+    if (!on) {
+        if (g_haptic_fx[k] >= 0 && g_haptic_run[k]) SDL_HapticStopEffect(g_haptic, g_haptic_fx[k]);
+        g_haptic_run[k] = 0;
+        return;
+    }
+    if (g_haptic_fx[k] < 0) {
+        g_haptic_fx[k] = SDL_HapticNewEffect(g_haptic, e);
+        if (g_haptic_fx[k] < 0) { rt_log("input: force effect %d: %s", k, SDL_GetError()); return; }
+    } else SDL_HapticUpdateEffect(g_haptic, g_haptic_fx[k], e);
+    if (!g_haptic_run[k] || restart) { SDL_HapticRunEffect(g_haptic, g_haptic_fx[k], 1); g_haptic_run[k] = 1; }
+}
+
+static Sint16 s16(float v) { v *= 32767.0f; return (Sint16)(v > 32767 ? 32767 : v < -32767 ? -32767 : v); }
+static Uint16 u16(float v) { v = v < 0 ? -v : v; v *= 65535.0f; return (Uint16)(v > 65535 ? 65535 : v); }
+
+static void haptic_apply(void) {
+    SDL_HapticEffect e;
+    const WheelFx *f = &g_fx;
+    float g = f->gain < 0 ? -f->gain : f->gain;
+    int inv = f->gain < 0, k;
+    uint32_t now = plat_ticks_ms();      /* the clock of the knock's end (dinput.c) */
+    static uint32_t knock_was;
+    if (!g_haptic) return;
+    if (g_haptic_emulate) {
+        float pos = g_wheel ? SDL_JoystickGetAxis(g_wheel, g_wheel_steer) / 32768.0f : 0;
+        float force = f->on ? wheelfx_force(f, pos, now) : (inv ? 0.25f : -0.25f) * pos;   /* outside a race: light centring */
+        memset(&e, 0, sizeof e);
+        e.type = SDL_HAPTIC_CONSTANT;
+        e.constant.direction.type = SDL_HAPTIC_CARTESIAN;
+        e.constant.direction.dir[0] = -1;  /* a direction is where the force comes from: + pushes to the right */
+        e.constant.length = SDL_HAPTIC_INFINITY;
+        e.constant.level = s16(force);
+        fx_run(3, &e, 1, 0);
+        return;
+    }
+    /* the spring: the game's in a race, a light one outside */
+    memset(&e, 0, sizeof e);
+    e.type = SDL_HAPTIC_SPRING;
+    e.condition.direction.type = SDL_HAPTIC_CARTESIAN;
+    e.condition.direction.dir[0] = 1;
+    e.condition.length = SDL_HAPTIC_INFINITY;
+    if (f->on && f->spring) {
+        /* an inverted wheel: the pull goes to the other side (offset and coefficients swap sides) */
+        e.condition.center[0] = s16(inv ? -f->offset : f->offset);
+        e.condition.right_coeff[0] = s16((inv ? f->neg_coef : f->pos_coef) * g);
+        e.condition.left_coeff[0] = s16((inv ? f->pos_coef : f->neg_coef) * g);
+        e.condition.right_sat[0] = u16((inv ? f->neg_sat : f->pos_sat) * g);
+        e.condition.left_sat[0] = u16((inv ? f->pos_sat : f->neg_sat) * g);
+        e.condition.deadband[0] = u16(f->dead);
+    } else {
+        e.condition.right_coeff[0] = e.condition.left_coeff[0] = s16(0.25f);
+        e.condition.right_sat[0] = e.condition.left_sat[0] = u16(0.4f);
+    }
+    fx_run(0, &e, 1, 0);
+    for (k = 0; k < 2; k++) {           /* the vibrations along the steering axis */
+        int on = f->on && f->wave[k].on;
+        memset(&e, 0, sizeof e);
+        e.type = f->wave[k].square ? SDL_HAPTIC_TRIANGLE : SDL_HAPTIC_SINE;
+        if (!(g_haptic_ok & e.type)) e.type = SDL_HAPTIC_SINE;
+        e.periodic.direction.type = SDL_HAPTIC_CARTESIAN;
+        e.periodic.direction.dir[0] = 1;
+        e.periodic.length = SDL_HAPTIC_INFINITY;
+        e.periodic.period = (Uint16)(f->wave[k].period_us / 1000u ? f->wave[k].period_us / 1000u : 1u);
+        e.periodic.magnitude = s16(f->wave[k].mag * g);
+        fx_run(1 + k, &e, on, 0);
+    }
+    {   /* the jolt: a 20 Hz knock for its time */
+        int32_t left = (int32_t)(f->knock_until - now);
+        int on = f->on && f->knock > 0 && left > 0;
+        memset(&e, 0, sizeof e);
+        e.type = SDL_HAPTIC_SINE;
+        e.periodic.direction.type = SDL_HAPTIC_CARTESIAN;
+        e.periodic.direction.dir[0] = 1;
+        e.periodic.length = (Uint32)(on ? left : 1);
+        e.periodic.period = 50;
+        e.periodic.magnitude = s16(f->knock * 0.8f * g);
+        fx_run(3, &e, on, on && f->knock_until != knock_was);   /* a new jolt starts it again */
+        knock_was = on ? f->knock_until : 0;
+    }
+}
+
+int input_wheel(void) {
+    int r;
+    if (x86_det) return 0;
+    SDL_LockMutex(g_m);
+    r = g_haptic != NULL;
+    SDL_UnlockMutex(g_m);
+    return r;
+}
+
+void input_wheel_fx(const WheelFx *fx) {
+    SDL_LockMutex(g_m);
+    g_fx = *fx;
+    if (g_haptic && !g_haptic_emulate) haptic_apply();
+    SDL_UnlockMutex(g_m);
 }
 
 /* called on the render thread for every SDL event */
@@ -72,7 +327,14 @@ void input_sdl_event(const SDL_Event *e) {
         uint8_t d = dik_of(e->key.keysym.scancode);
         int down = e->type == SDL_KEYDOWN;
         if (d && !e->key.repeat) keyq_set(d, down);
-    } else if (e->type == SDL_CONTROLLERDEVICEADDED && (!g_pad || !g_pad2)) {
+    } else if (e->type == SDL_JOYDEVICEADDED && !g_wheel &&
+               (!SDL_IsGameController(e->jdevice.which) || SDL_JoystickGetDeviceType(e->jdevice.which) == SDL_JOYSTICK_TYPE_WHEEL)) {
+        wheel_open(e->jdevice.which);
+    } else if (e->type == SDL_JOYDEVICEREMOVED && g_wheel && e->jdevice.which == SDL_JoystickInstanceID(g_wheel)) {
+        rt_log("input: the wheel is gone");
+        wheel_close();
+    } else if (e->type == SDL_CONTROLLERDEVICEADDED && (!g_pad || !g_pad2) &&
+               SDL_JoystickGetDeviceType(e->cdevice.which) != SDL_JOYSTICK_TYPE_WHEEL) {
         SDL_GameController *p = SDL_GameControllerOpen(e->cdevice.which);
         if (p == g_pad || p == g_pad2) ;   /* already open */
         else if (!g_pad) g_pad = p;
@@ -113,11 +375,64 @@ static void read_pad(SDL_GameController *gc, InputPad *pad) {   /* under g_m */
     if (pad->r2 > 64) pad->buttons |= 1u << PAD_R2;
 }
 
+/* a pedal 0..255 from its resting end */
+static uint8_t pedal(int a) {
+    int v, r;
+    float f;
+    if (a < 0 || a >= 16) return 0;
+    v = SDL_JoystickGetAxis(g_wheel, a); r = g_wheel_rest[a];
+    f = (float)(r > 0 ? r - v : v - r) / 65535.0f;
+    return (uint8_t)(f <= 0 ? 0 : f >= 1 ? 255 : f * 255.0f + 0.5f);
+}
+
+/* the wheel into player 1's pad: its steering where it turns further than the stick is pushed, the
+ * pedals where they press further than the triggers, the buttons added */
+static void read_wheel(InputPad *pad) {  /* under g_m */
+    float x;
+    int i, n, h;
+    if (!g_wheel) return;
+    test_wheel(g_wheel, 0);
+    pad->connected = 1;
+    x = SDL_JoystickGetAxis(g_wheel, g_wheel_steer) / 32768.0f * g_wheel_scale;
+    if (x > 1) x = 1;
+    if (x < -1) x = -1;
+    if (abs((int)(x * 32767)) > abs(pad->lx)) pad->lx = (int16_t)(x * 32767);
+    if (g_wheel_lever >= 0) {
+        int v = SDL_JoystickGetAxis(g_wheel, g_wheel_lever);
+        uint8_t gas = (uint8_t)(v < 0 ? (-v) >> 7 : 0), brk = (uint8_t)(v > 0 ? v >> 7 : 0);
+        if (gas > pad->r2) pad->r2 = gas;
+        if (brk > pad->l2) pad->l2 = brk;
+    } else {
+        uint8_t gas = pedal(g_wheel_gas), brk = pedal(g_wheel_brake);
+        if (gas > pad->r2) pad->r2 = gas;
+        if (brk > pad->l2) pad->l2 = brk;
+    }
+    n = SDL_JoystickNumButtons(g_wheel);
+    for (i = 0; i < n && i < 32; i++)
+        if (g_wheel_map[i] >= 0 && SDL_JoystickGetButton(g_wheel, i)) pad->buttons |= 1u << g_wheel_map[i];
+    if (SDL_JoystickNumHats(g_wheel) > 0) {
+        h = SDL_JoystickGetHat(g_wheel, 0);
+        if (h & SDL_HAT_UP) pad->buttons |= 1u << PAD_UP;
+        if (h & SDL_HAT_DOWN) pad->buttons |= 1u << PAD_DOWN;
+        if (h & SDL_HAT_LEFT) pad->buttons |= 1u << PAD_LEFT;
+        if (h & SDL_HAT_RIGHT) pad->buttons |= 1u << PAD_RIGHT;
+    }
+    if (SDL_GetTicks() - g_wheel_log >= 10000u) {   /* the log shows what the wheel sends */
+        g_wheel_log = SDL_GetTicks();
+        rt_log("input: wheel steering %.2f, accelerator %d, brake %d, buttons %x", (double)x,
+               g_wheel_lever >= 0 ? -1 : pedal(g_wheel_gas), g_wheel_lever >= 0 ? -1 : pedal(g_wheel_brake), pad->buttons);
+    }
+}
+
 void input_poll(uint8_t keys[256], InputPad *pad) {
     SDL_LockMutex(g_m);
     script_run();
     keyq_state(keys);
     read_pad(g_pad, pad);
+    if (!x86_det) {
+        read_wheel(pad);
+        if (g_haptic && g_haptic_emulate) haptic_apply();
+    }
     keyq_pad(pad);
     SDL_UnlockMutex(g_m);
 }
@@ -128,7 +443,12 @@ int input_pads(void) {
     int n;
     SDL_LockMutex(g_m);
     script_run();
-    n = g_pad2 || keyq_pad2_used() || SDL_NumJoysticks() >= 2 ? 2 : 1;
+    {   /* game controllers present (SDL may not have sent their events yet); a wheel is player 1's */
+        int i, c = 0;
+        for (i = 0; i < SDL_NumJoysticks(); i++)
+            if (SDL_IsGameController(i) && SDL_JoystickGetDeviceType(i) != SDL_JOYSTICK_TYPE_WHEEL) c++;
+        n = g_pad2 || keyq_pad2_used() || c >= 2 ? 2 : 1;
+    }
     SDL_UnlockMutex(g_m);
     return n;
 }

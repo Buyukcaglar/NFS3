@@ -37,6 +37,30 @@ int input_pads(void);
 void input_poll_pad2(InputPad *pad);
 void input_split(int on);
 void input_rumble2(float large, float small);
+/* Steering wheels: real forces instead of rumble. dinput.c keeps the game's four effects (a centring
+ * spring on the steering axis, two vibrations, a jolt) and hands their state over whenever it changes;
+ * the platform plays it on a wheel: SDL_Haptic effects on PC, Logitech's own protocol on PS3. Forces
+ * are along the steering axis, + to the right, 1 = the wheel's strongest. */
+typedef struct WheelFx {
+    int on;                             /* 0: none from the game (menus, pause): only a light centring */
+    float gain;                         /* the game's force strength times the port's (wheel_force) */
+    /* the game's condition effect on the steering axis (DICONDITION, scaled to -1..1) */
+    int spring;
+    float offset, pos_coef, neg_coef, pos_sat, neg_sat, dead;
+    /* the game's vibrations (periodic effects), without a direction: along the steering axis;
+     * [0] the square one (crashes, rough ground), [1] the others (the engine's hum) */
+    struct { int on, square; float mag; uint32_t period_us; } wave[2];
+    /* the game's jolt (a constant force with no sideways direction): a short knock until this time */
+    float knock;
+    uint32_t knock_until;               /* plat_ticks_ms() */
+} WheelFx;
+/* 1 while player 1 drives a device that takes forces (dinput.c then sends no rumble to it) */
+int input_wheel(void);
+void input_wheel_fx(const WheelFx *fx);
+/* The force a WheelFx gives at a steering position (-1..1) and time, -1..1 (dinput.c): for a wheel
+ * whose own effects cannot hold the game's (the PS3's constant force, updated every few ms). */
+float wheelfx_force(const WheelFx *fx, float pos, uint32_t now_ms);
+
 /* The system's on-screen keyboard (PS3 OSK, Vita IME dialog), for the game's text fields: open it
  * with a title and the current text (ASCII); then poll: 0 still open, 1 entered (ASCII text in out,
  * other characters dropped), -1 cancelled or not available. While it is open the pad reads as

@@ -22,7 +22,8 @@ INC = os.path.join(OUT, 'ppu', 'include')
 LIB = os.path.join(OUT, 'ppu', 'lib')
 OBJ = os.path.join(os.path.dirname(PSL1GHT_OUT), 'psl1ght_obj')
 MACHDEP = ['-mhard-float', '-fmodulo-sched', '-ffunction-sections', '-fdata-sections']
-SPRX_LIBS = ['liblv2', 'libgcm_sys', 'libsysutil', 'libio', 'libaudio', 'libsysmodule', 'libsysfs', 'libresc', 'libvdec', 'libnet', 'libnetctl']
+SPRX_LIBS = ['liblv2', 'libgcm_sys', 'libsysutil', 'libio', 'libaudio', 'libsysmodule', 'libsysfs', 'libresc', 'libvdec', 'libnet', 'libnetctl',
+             'libusb']      # libusb: cellUsbd, the steering wheels' driver (src/platform/ps3/wheel_ps3.c)
 
 
 def run(cmd, cwd=None):

@@ -29,6 +29,7 @@ void eacsnd_register(void);
  * the game runs on a host thread of its own. */
 static volatile int exit_requested;
 void input_osk_event(u64 status);       /* input_ps3.c */
+void wheel_stop(void);                  /* wheel_ps3.c */
 
 static void on_sysutil(u64 status, u64 param, void *user) {
     (void)param; (void)user;
@@ -124,6 +125,7 @@ int main(void) {
     rt_log("leaving");
     x86_det = 0;                        /* deterministic mode: the waits below time out on the real clock */
     input_rumble(0, 0);
+    wheel_stop();                       /* no force, the wheel's own centring back */
     audio_close();
     if (!gfx_stop(1500)) rt_log("no frame within 1.5 s; leaving with the RSX possibly busy");
     exit(0);

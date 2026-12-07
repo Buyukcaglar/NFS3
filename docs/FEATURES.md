@@ -1,4 +1,4 @@
-# Features (v1.2)
+# Features (v1.3)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -47,12 +47,16 @@ Everything here applies to every platform unless a platform is named.
   - Analog steering on the left stick, or full lock with the D-pad's left and right in a race.
   - Analog gas (R2) and brake (L2).
   - Force feedback on the controller's two motors: collisions, surfaces, wheel forces.
+  - Logitech steering wheels on USB (Driving Force EX, Pro and GT, G25, G27, G29) with force
+    feedback: the game's centring and pull, vibrations and crash jolts turn the wheel.
 - **PS Vita:** the built-in controls.
   - Gas on R, brake on square, handbrake and horn on the rear touch.
   - On a PlayStation TV with a DUALSHOCK 3 or 4, that controller rumbles.
 - **Windows:**
   - the keyboard (the game's own keys);
-  - the first game controller SDL finds, with the same layout as the PS3 and with rumble.
+  - the first game controller SDL finds, with the same layout as the PS3 and with rumble;
+  - a steering wheel or joystick with its own driver, with force feedback through SDL's haptics
+    (lock, strength, axes and buttons in `USER/port.txt`).
 - **Split screen:** the game's Two Players mode (Single Race, Hot Pursuit, Knockout,
   Tournament), one view above the other.
   - PS3: a second DUALSHOCK 3 drives player 2 (bottom view); player 1 keeps the first. The second

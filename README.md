@@ -16,6 +16,10 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.3**, 2026-12-07: steering wheels with force feedback on Windows and PS3 (Logitech wheels
+  on USB).
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3),
+  [notes](docs/RELEASE_NOTES_v1.3.md).
 - **v1.2**, 2026-12-07: faster on PS Vita, controller remapping fixed, D-pad steering, the screen's
   own resolution on Windows (4K), a language option, and a clear message instead of a crash when the
   game folder's `nfs3.exe` is not the Modern Patch's.
@@ -64,9 +68,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.2-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.2-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.2-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.3-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.3-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.3-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 

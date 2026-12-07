@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3: 2026-12-07
+
+- **Steering wheels with force feedback** (#7). Windows: any wheel or joystick with its own driver,
+  forces through the system's DirectInput (the game's centring and pull, vibrations and crash
+  jolts on the wheel). PS3: Logitech wheels on USB (Driving Force EX, Pro and GT, G25, G27, G29).
+  Options `wheel_lock`, `wheel_rotation` (Windows), `wheel_force`, `wheel_invert`, and the axes and
+  buttons on Windows. Not yet tried with a real wheel.
+
 ## 1.2: 2026-12-07
 
 - **PS Vita about 24-28 fps** (was about 17-18): drawing on a second core, profile-guided build with

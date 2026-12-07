@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.2
+Need for Speed III: Hot Pursuit - native Windows port, v1.3
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -42,11 +42,20 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    stick to use. Pressing RT or LT there binds that trigger's own axis, so gas and brake work together.
    Controllers rumble with the game's force feedback.
 
+   Steering wheels (install the wheel's own driver): the wheel steers, the pedals are gas and brake,
+   and the game's force feedback turns the wheel (its centring and pull, vibrations, crash jolts).
+   The paddles shift; the other buttons follow the pad's layout (Logitech G29 / G920 order), and
+   the Controllers menu changes them as for a controller. Other joysticks work the same way.
+   In USER\port.txt: wheel_rotation (what the wheel's driver is set to, often 900 degrees) and
+   wheel_lock (the game's full lock, default 270 degrees), wheel_force (strength, percent) and
+   wheel_invert; the axes and buttons can be chosen there if they are not found by themselves.
+
 4. SAVES AND LOG
 
    Settings, records, tournaments, replays and ghosts are kept in the USER folder beside nfs3.exe,
    with the log (nfs3.log). The game folder is never written to. USER\port.txt holds the port's own
-   options (resolution, anti-aliasing, filtering, rumble strength, text language), explained inside.
+   options (resolution, anti-aliasing, filtering, rumble strength, wheels, text language), explained
+   inside. A port.txt from an earlier version lacks the wheel lines: delete it to get them.
 
 5. NETWORK PLAY
 

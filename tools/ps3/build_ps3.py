@@ -20,8 +20,8 @@ import buildid  # noqa: E402
 SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runtime/sched.c', 'src/runtime/win_kernel.c',
         'src/runtime/win_misc.c', 'src/runtime/win_sock.c', 'src/platform/net_bsd.c', 'src/online/online.c', 'src/online/tls.c', 'src/runtime/win_user.c', 'src/runtime/win_module.c', 'src/runtime/dinput.c', 'src/runtime/native.c',
         'src/thrash/thrash.c', 'src/sound/eacsnd.c', 'src/platform/ps3/audio_ps3.c',
-        'src/platform/keyq.c', 'src/runtime/autopilot.c', 'src/platform/ps3/plat_ps3.c', 'src/platform/ps3/gfx_ps3.c', 'src/platform/ps3/spu_vjob.c', 'src/platform/ps3/input_ps3.c', 'src/platform/ps3/main_ps3.c']
-LIBS = ['-lrsx', '-lgcm_sys', '-lio', '-laudio', '-lsysutil', '-lnet', '-lnetctl', '-lsysmodule', '-lrt', '-llv2', '-lm']
+        'src/platform/keyq.c', 'src/runtime/autopilot.c', 'src/platform/ps3/plat_ps3.c', 'src/platform/ps3/gfx_ps3.c', 'src/platform/ps3/spu_vjob.c', 'src/platform/ps3/input_ps3.c', 'src/platform/ps3/wheel_ps3.c', 'src/platform/ps3/main_ps3.c']
+LIBS = ['-lrsx', '-lgcm_sys', '-lio', '-lusb', '-laudio', '-lsysutil', '-lnet', '-lnetctl', '-lsysmodule', '-lrt', '-llv2', '-lm']   # -lusb: wheels (cellUsbd)
 OUT = os.path.join(WORK, 'ps3')
 MBEDTLS = os.path.join(WORK, 'ext', 'mbedtls-3.6.8')   # tools/fetch_deps.py
 

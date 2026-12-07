@@ -414,6 +414,10 @@ typedef struct Effect {
     float magnitude;                    /* 0..1 */
     uint32_t period_us;
     int pad;                            /* the pad of the device that made it */
+    uint32_t guid1;                     /* the effect GUID's first word: 13541c2x, x = 0 constant, 2 square,
+                                         * 3 sine, 7 spring ... */
+    int32_t cond[6];                    /* condition effects, the first (steering) axis: offset, positive and
+                                         * negative coefficient, positive and negative saturation, dead band */
 } Effect;
 #define MAX_EFFECTS 64
 static Effect g_eff[MAX_EFFECTS];
@@ -520,6 +524,91 @@ static void rumble_state(void) {
     rumble_out();
 }
 
+/* ---- wheels ---------------------------------------------------------------------------
+ * The game made its force feedback for 1998's wheels and sticks: four effects, all created with
+ * the X and Y axes and a polar direction of 0 (measured in a race, NFS3_FFLOG=1):
+ *   constant (13541c20)  a jolt in crashes, 0.2-1 s at full magnitude, never given a sideways
+ *                        direction: on a wheel a knock, not a push to one side;
+ *   square (13541c22)    a hard shake, 30-125 ms period (rough ground, crashes);
+ *   sine (13541c23)      a light hum at half gain whose period follows the engine;
+ *   spring (13541c27)    the steering feel, updated every frame: centring at 75-95 % of full force,
+ *                        or a pull to one side (offset +-100 % with a negative coefficient: the car
+ *                        sliding, the front wheels pushed by the road).
+ * The spring's first axis is the steering axis and goes over as it is; the others lose their Y
+ * direction and become vibrations along the steering axis. USER/port.txt wheel_force scales it all
+ * (100 = as the game asks, 0 = no forces); wheel_invert turns the forces round. */
+static float wheel_cfg_gain(void) {      /* wheel_force / 100, negative with wheel_invert */
+    static int v = -1, inv;
+    if (v < 0) {
+        v = rt_cfg_int("wheel_force", 100);
+        if (v < 0) v = 0;
+        if (v > 200) v = 200;
+        inv = rt_cfg_int("wheel_invert", 0) != 0;
+        rt_log("input: wheel force %d%%%s", v, inv ? ", inverted" : "");
+    }
+    return (inv ? -v : v) / 100.0f;
+}
+
+static void wheel_out(float devgain) {
+    static WheelFx last;
+    static int have_last;
+    WheelFx f;
+    int i;
+    if (!input_wheel()) { have_last = 0; return; }
+    memset(&f, 0, sizeof f);
+    f.gain = devgain * wheel_cfg_gain();
+    for (i = 0; i < MAX_EFFECTS; i++) {
+        Effect *e = &g_eff[i];
+        float m;
+        if (!e->used || !e->playing || e->pad != 0) continue;
+        m = e->magnitude * (e->gain / 10000.0f);
+        if (e->kind == 3 && e->guid1 == 0x13541C27u) {
+            float g = e->gain / 10000.0f;
+            f.spring = 1;
+            f.offset = e->cond[0] / 10000.0f;
+            f.pos_coef = e->cond[1] / 10000.0f * g; f.neg_coef = e->cond[2] / 10000.0f * g;
+            f.pos_sat = (uint32_t)e->cond[3] / 10000.0f * g; f.neg_sat = (uint32_t)e->cond[4] / 10000.0f * g;
+            f.dead = e->cond[5] / 10000.0f;
+        } else if (e->kind == 2 && m > 0) {   /* square waves in slot 0, the others in slot 1: the stronger */
+            int sq = e->guid1 == 0x13541C22u, k = sq ? 0 : 1;
+            if (m > f.wave[k].mag) {
+                f.wave[k].on = 1; f.wave[k].square = sq;
+                f.wave[k].mag = m; f.wave[k].period_us = e->period_us ? e->period_us : 50000;
+            }
+        } else if ((e->kind == 0 || e->kind == 1) && m > 0) {
+            uint32_t end = e->start + (e->duration_ms == 0xFFFFFFFFu ? 100000u : e->duration_ms);
+            if (m > f.knock) f.knock = m;
+            if ((int32_t)(end - f.knock_until) > 0 || !f.knock_until) f.knock_until = end;
+        }
+    }
+    /* forces only in a race: outside it the game leaves its effects as they were */
+    f.on = rt_race_display && (f.spring || f.wave[0].on || f.knock > 0);
+    if (have_last && !memcmp(&f, &last, sizeof f)) return;
+    last = f; have_last = 1;
+    input_wheel_fx(&f);
+}
+
+float wheelfx_force(const WheelFx *fx, float pos, uint32_t now) {
+    float f = 0, d;
+    int k;
+    if (!fx->on) return 0;
+    if (fx->spring) {                   /* DICONDITION: a positive coefficient pulls back to the offset */
+        d = pos - fx->offset;
+        if (d > fx->dead) { f = -fx->pos_coef * (d - fx->dead); if (fabsf(f) > fx->pos_sat) f = f < 0 ? -fx->pos_sat : fx->pos_sat; }
+        else if (d < -fx->dead) { f = -fx->neg_coef * (d + fx->dead); if (fabsf(f) > fx->neg_sat) f = f < 0 ? -fx->neg_sat : fx->neg_sat; }
+    }
+    for (k = 0; k < 2; k++) {
+        float ph;
+        if (!fx->wave[k].on || !fx->wave[k].period_us) continue;
+        ph = (float)((now * 1000ull) % fx->wave[k].period_us) / (float)fx->wave[k].period_us;
+        f += fx->wave[k].square ? (ph < 0.5f ? fx->wave[k].mag : -fx->wave[k].mag) : fx->wave[k].mag * sinf(ph * 6.2831853f);
+    }
+    if (fx->knock > 0 && (int32_t)(fx->knock_until - now) > 0)
+        f += (now % 50u) < 25u ? fx->knock * 0.8f : -fx->knock * 0.8f;   /* a 20 Hz knock */
+    f *= fx->gain;
+    return f < -1 ? -1 : f > 1 ? 1 : f;
+}
+
 static void update_rumble(void) {
     float large[2] = {0, 0}, small[2] = {0, 0}, gain[2] = {1.0f, 1.0f};
     uint32_t now = plat_ticks_ms();
@@ -538,12 +627,36 @@ static void update_rumble(void) {
     g_game_large = large[0] > 1 ? 1 : large[0];
     g_game_small = small[0] > 1 ? 1 : small[0];
     rumble_out();
+    wheel_out(gain[0]);
     {   /* player 2: the game's effects at the chosen strength */
         int lv = rumble_level();
         float k = lv == 2 ? 1.0f : lv == 1 ? 0.5f : 0.0f;
         float l2 = (large[1] > 1 ? 1 : large[1]) * k, s2 = (small[1] > 1 ? 1 : small[1]) * k;
         if (l2 != g_large2 || s2 != g_small2) { g_large2 = l2; g_small2 = s2; input_rumble2(l2, s2); }
     }
+}
+
+/* NFS3_FFLOG=1: every effect call with its parameters, for working out what the game sends */
+static int fflog(void) { static int on = -1; if (on < 0) on = getenv("NFS3_FFLOG") != NULL; return on; }
+static void fflog_params(const char *what, int i, uint32_t p, uint32_t flags) {
+    char b[400];
+    int n, k;
+    uint32_t na, tsp, cb, env;
+    if (!fflog()) return;
+    n = snprintf(b, sizeof b, "ff: %s #%d flags %x", what, i, flags);
+    if (!p) { rt_log("%s (no params)", b); return; }
+    na = LD32(p + 28);
+    n += snprintf(b + n, sizeof b - n, " dwFlags %x dur %d gain %u trig %d axes %u [", LD32(p + 4), (int32_t)LD32(p + 8),
+                  LD32(p + 16), (int32_t)LD32(p + 20), na);
+    for (k = 0; k < (int)na && k < 3; k++) {
+        uint32_t ax = LD32(p + 32) ? LD32(LD32(p + 32) + 4u * k) : 0, dir = LD32(p + 36) ? LD32(LD32(p + 36) + 4u * k) : 0;
+        n += snprintf(b + n, sizeof b - n, "%s%x:%d", k ? " " : "", ax, (int32_t)dir);
+    }
+    env = LD32(p + 40); cb = LD32(p + 44); tsp = LD32(p + 48);
+    n += snprintf(b + n, sizeof b - n, "] env %s tsp(%u)", env ? "yes" : "no", cb);
+    for (k = 0; tsp && k < (int)(cb / 4) && k < 12; k++) n += snprintf(b + n, sizeof b - n, " %d", (int32_t)LD32(tsp + 4u * k));
+    if (env) snprintf(b + n, sizeof b - n, " envelope %u %u %u %u", LD32(env + 4), LD32(env + 8), LD32(env + 12), LD32(env + 16));
+    rt_log("%s", b);
 }
 
 static void read_effect(Effect *e, uint32_t p, uint32_t flags) {
@@ -563,6 +676,10 @@ static void read_effect(Effect *e, uint32_t p, uint32_t flags) {
                 a = a < 0 ? -a : a; b = b < 0 ? -b : b;
                 e->magnitude = (a > b ? a : b) / 10000.0f;
             } else if (e->kind == 2 && cb >= 16) { e->magnitude = LD32(tsp) / 10000.0f; e->period_us = LD32(tsp + 12); }
+            else if (e->kind == 3 && cb >= 24) {
+                int k;
+                for (k = 0; k < 6; k++) e->cond[k] = (int32_t)LD32(tsp + 4u * k);
+            }
         }
     }
     if (e->magnitude > 1) e->magnitude = 1;
@@ -588,6 +705,7 @@ API(eff_SetParameters) {
     Effect *e = eff_of(ARG(0));
     uint32_t flags = ARG(2);
     if (!e) RET(3, DIERR_INVALIDPARAM);
+    fflog_params("SetParameters", (int)(e - g_eff), ARG(1), flags);
     read_effect(e, ARG(1), flags);
     if (flags & 0x20000000u) { e->playing = 1; e->start = plat_ticks_ms(); e->iterations = 1; }   /* DIEP_START */
     update_rumble();
@@ -597,12 +715,14 @@ API(eff_Start) {
     Effect *e = eff_of(ARG(0));
     if (!e) RET(3, DIERR_INVALIDPARAM);
     e->playing = 1; e->start = plat_ticks_ms(); e->iterations = ARG(1);
+    if (fflog()) rt_log("ff: Start #%d iterations %d flags %x", (int)(e - g_eff), (int32_t)ARG(1), ARG(2));
     update_rumble();
     RET(3, DI_OK);
 }
 API(eff_Stop) {
     Effect *e = eff_of(ARG(0));
     if (e) { e->playing = 0; update_rumble(); }
+    if (e && fflog()) rt_log("ff: Stop #%d", (int)(e - g_eff));
     RET(1, DI_OK);
 }
 API(eff_GetEffectStatus) { Effect *e = eff_of(ARG(0)); if (ARG(1)) ST32(ARG(1), e && e->playing ? 1 : 0); RET(2, DI_OK); }
@@ -857,6 +977,9 @@ API(dev_CreateEffect) {
     ST32(g, g_vt_eff); ST32(g + 4, (uint32_t)i + 1);
     g_eff[i].guest = g;
     g_eff[i].pad = d->pad;
+    g_eff[i].guid1 = LD32(guid);
+    if (fflog()) rt_log("ff: CreateEffect #%d guid %08x", i, LD32(guid));
+    fflog_params("Create", i, params, 0xFFFFFFFFu);
     read_effect(&g_eff[i], params, 0xFFFFFFFFu & ~0x20000000u);
     if (out) ST32(out, g);
     rt_log("dinput: CreateEffect(kind %d, magnitude %.2f, period %u us)", g_eff[i].kind, g_eff[i].magnitude, g_eff[i].period_us);
@@ -889,6 +1012,7 @@ API(dev_GetForceFeedbackState) { if (ARG(1)) ST32(ARG(1), 0x40); RET(2, DI_OK); 
 API(dev_SendForceFeedbackCommand) {
     uint32_t cmd = ARG(1);
     int i;
+    if (fflog()) rt_log("ff: SendForceFeedbackCommand %x", cmd);
     if (cmd & (1 | 2))                  /* reset, stop all */
         for (i = 0; i < MAX_EFFECTS; i++) g_eff[i].playing = 0;
     update_rumble();
