@@ -125,6 +125,7 @@ void rt_resource(const char *what, uint32_t a, uint32_t b);
 extern uint32_t rt_bench_frames;   /* the raw records to USER/frames.csv (after a measurement) */
 uint32_t rt_race_frame(void);      /* race frames presented since the autopilot started (0 before) */
 extern int rt_fixclock;                 /* frame-locked guest clock (core.c) */
+extern int rt_fixclock_fps;             /* its frames a game second (core.c; 60 unless set) */
 uint32_t rt_guest_ms(void);             /* the game's clock: host ms, or frame-locked */
 /* deterministic mode (core.c): x86_det is set by rt_det_start; rt_det_us is the virtual clock */
 extern int x86_det;

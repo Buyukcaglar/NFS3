@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.3
+Need for Speed III: Hot Pursuit - native Windows port, v1.3.1
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's

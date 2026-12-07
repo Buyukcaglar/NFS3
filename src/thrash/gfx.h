@@ -39,6 +39,27 @@ typedef struct GfxState {
     uint32_t fog_color;
 } GfxState;
 
+/* The game's lights on surfaces (headlights on the road at night) are additive draws over geometry
+ * already drawn, with depth test less-or-equal and depth write on. Where the light reuses the road's triangles, its depth
+ * is the road's, but the GPUs round z * w / w differently for its other rhw (the light's projection);
+ * where the game clipped the light's polygons itself (screen edges, near the car), the corners it made
+ * are a few depth steps off the road's. Either way the light failed the depth test at scattered pixels
+ * and the lit road showed stripes (GitHub #6, #8; up to about 40 steps of a 24-bit depth buffer
+ * measured on the PC). The renderers draw such passes with the GPU's depth offset towards the viewer:
+ * this many steps, plus this factor times the polygon's depth slope (the rasterizer's error grows
+ * where the road recedes at a grazing angle: the other cars' lights far ahead kept their stripes on
+ * the PS3 with the steps alone). Far too little to show a light through a car or a wall.
+ * Such passes also do not write depth: the road is drawn in pieces, near to far, each piece's ground
+ * first, then the lights on it, then the road surface with its markings, tested less-or-equal
+ * against what the light wrote. That passes only where the two depths are exactly equal, which they
+ * are not here, so the far road (the other cars' lights) showed the stripes on its markings. The
+ * light only brightens the surface under it, whose own depth stays for the draws after it. */
+#define GFX_LIGHT_DEPTH_OFFSET 128
+#define GFX_LIGHT_DEPTH_SLOPE 2
+static inline int gfx_light_pass(const GfxState *s) {
+    return s->blend && s->blend_fn == GFX_BLEND_ADD && s->depth_test;
+}
+
 /* display: the size the game renders at (the native output) */
 void gfx_open(uint32_t *width, uint32_t *height);
 void gfx_close(void);

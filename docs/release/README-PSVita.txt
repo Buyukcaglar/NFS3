@@ -1,7 +1,7 @@
-Need for Speed III: Hot Pursuit - native PS Vita port, v1.3
+Need for Speed III: Hot Pursuit - native PS Vita port, v1.3.1
 https://github.com/Buyukcaglar/NFS3
 
-NFS3-v1.3-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
+NFS3-v1.3.1-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
 program and contains none of the game's data: you need your own copy of Need for Speed III: Hot
 Pursuit (a PC disc) and the free Modern Patch v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 

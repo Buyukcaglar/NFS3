@@ -422,7 +422,7 @@ static void patcher_host_free(void *user, void *m) { (void)user; free(m); }
 
 /* ---- scenes ------------------------------------------------------------------------------ */
 static struct {
-    int valid, fp_a, fp_b, fp_m, tex, linear, addr, dfunc, dwrite;
+    int valid, fp_a, fp_b, fp_m, tex, linear, addr, dfunc, dwrite, light;
     SceGxmFragmentProgram *fp;
     /* T1.1 candidate (uniform reuse, see put): the uniform values now in the reserved default buffers */
     int vu_ok, fu_ok;
@@ -724,6 +724,10 @@ static void put(int atest, int blend, int mask, int id, const GfxState *s, int d
     if (cur.fp != fp) { sceGxmSetFragmentProgram(ctx, fp); cur.fp = fp; }
     if (!cur.valid || cur.dfunc != dfunc) sceGxmSetFrontDepthFunc(ctx, DFUNC[dfunc & 7]);
     if (!cur.valid || cur.dwrite != dwrite) sceGxmSetFrontDepthWriteEnable(ctx, dwrite ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+    {   /* the game's lights on surfaces: a depth offset towards the viewer (gfx.h) */
+        int light = s && gfx_light_pass(s);
+        if (!cur.valid || cur.light != light) { sceGxmSetFrontDepthBias(ctx, light ? -GFX_LIGHT_DEPTH_SLOPE : 0, light ? -GFX_LIGHT_DEPTH_OFFSET : 0); cur.light = light; }
+    }
     {
         int linear;
         linear = id && s->linear;
@@ -928,7 +932,7 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
         if (id && s->texop == GFX_TEX_DECAL) vmin = 255;
         if (ta * vmin >= ((uint32_t)s->alpha_ref + 2u) * 255u) { atest = 0; draws_noat++; }
     }
-    put(atest, s->blend ? 1 + (s->blend_fn & 3) : 0, 1, id, s, s->depth_test ? s->depth_func : GFX_CMP_ALWAYS, s->depth_test && s->depth_write, op, 0.9999f,
+    put(atest, s->blend ? 1 + (s->blend_fn & 3) : 0, 1, id, s, s->depth_test ? s->depth_func : GFX_CMP_ALWAYS, s->depth_test && s->depth_write && !gfx_light_pass(s), op, 0.9999f,
         prim == GFX_TRIS ? SCE_GXM_PRIMITIVE_TRIANGLES : prim == GFX_LINES ? SCE_GXM_PRIMITIVE_LINES : SCE_GXM_PRIMITIVE_POINTS, q, n);
     draws++;
     if (!draw_time_off) { uint64_t d = plat_ticks_us() - p0; draw_us += d; draw_all += d; }

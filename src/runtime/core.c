@@ -7,6 +7,7 @@
 #include "plat.h"
 #include "x86_trace.h"                 /* before x86.h (rt.h), which has an empty fallback X86_ENTER */
 #include "rt.h"
+#include "autopilot.h"
 
 uint8_t *x86_mem;
 X86Fn *x86_imports;
@@ -76,6 +77,7 @@ static uint64_t det_hash(uint32_t lo, uint32_t hi, uint64_t h) {
 void rt_det_frame(void) {
     uint64_t h = 0xcbf29ce484222325ull;
     uint32_t at = 0, i;
+    autopilot_carlog();                 /* debug aid, off unless switched on (autopilot.h) */
     if (!x86_det) return;
     g_det_frames++;
     if (rt_det_hash_every > 1 && g_det_frames % rt_det_hash_every) { det_aud_h = 0xcbf29ce484222325ull; det_aud_n = 0; goto det_end; }
@@ -441,10 +443,11 @@ static uint32_t ab_n[2], ab_alln[2];
 
 /* ---- frame-locked guest clock (benchmarks) -------------------------------------------------
  * USER/fixclock (consoles) or NFS3_FIXCLOCK=1 (PC): the game's clock (timeGetTime, GetTickCount)
- * advances 1/60 s per presented frame, so a race plays the same simulation whatever a frame costs
+ * advances 1/60 s per presented frame (or 1/rt_fixclock_fps s: the file's or variable's number, 10-60,
+ * to play the game as a slower console would run it), so a race plays the same simulation whatever a frame costs
  * and two builds can be compared run against run. While no frame is presented for over 100 ms
  * (loading) it follows the host clock, so the game's waits still end. */
-int rt_fixclock;
+int rt_fixclock, rt_fixclock_fps = 60;
 static uint64_t fix_us, fix_host;
 uint32_t rt_guest_ms(void) {
     uint64_t h;
@@ -456,7 +459,7 @@ uint32_t rt_guest_ms(void) {
 }
 static void fixclock_frame(void) {
     if (!rt_fixclock || !fix_host) return;
-    fix_us += 16667u;
+    fix_us += 1000000u / (uint32_t)(rt_fixclock_fps >= 10 && rt_fixclock_fps <= 60 ? rt_fixclock_fps : 60);
     fix_host = plat_ticks_us();
 }
 

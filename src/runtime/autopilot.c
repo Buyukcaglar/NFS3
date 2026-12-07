@@ -11,16 +11,67 @@
  *   0x5dd940  number of road nodes (a lap)
  * Steering right (stick +x) turns the heading atan2(forward.x, forward.z) up. */
 #include <math.h>
+#include <stdio.h>
 
 #include "x86.h"
 #include "autopilot.h"
+#include "plat.h"
+#include "rt.h"
 
 #define AP_CAR 0x5e1124u
 #define AP_ROAD 0x5dd93cu
 #define AP_NODES 0x5dd940u
 #define AP_NODE_SIZE 36u
+#define AP_CARS 8u                      /* the race's cars: AP_CAR first, then the others, 0x9ac bytes apart */
+#define AP_CAR_SIZE 0x9acu
 
 static double fx16(uint32_t a) { return (int32_t)LD32(a) / 65536.0; }
+
+int autopilot_carlog_on;
+uint32_t autopilot_hitch_ms;
+void autopilot_carlog(void) {
+    static uint32_t last;
+    uint32_t road, n, now, i;
+    char line[512];
+    int k = 0;
+    if (!autopilot_carlog_on || !x86_mem) return;
+    now = plat_ticks_ms();
+    if (autopilot_hitch_ms && rt_race_display) {
+        static uint32_t race_t0, next;
+        if (!race_t0) { race_t0 = now; next = now + 20000u; }
+        if ((int32_t)(now - next) >= 0) {
+            rt_log("cars: holding this frame %u ms (USER/carlog)", (unsigned)autopilot_hitch_ms);
+            plat_sleep_ms(autopilot_hitch_ms);
+            next = plat_ticks_ms() + 20000u;
+            last = 0;                   /* the cars right after it */
+            now = plat_ticks_ms();
+        }
+    }
+    if (now - last < 500u) return;
+    last = now;
+    road = LD32(AP_ROAD);
+    n = LD32(AP_NODES);
+    if (road < 0x10000u || n < 16u || n > 20000u) return;
+    for (i = 0; i < AP_CARS && k < (int)sizeof line - 64; i++) {
+        uint32_t c = AP_CAR + i * AP_CAR_SIZE, node = LD32(c), a, b;
+        double cx, cz, rx, rz, len, side, fx, fz, head, v;
+        if (node >= n) { k += snprintf(line + k, sizeof line - (size_t)k, " | -"); continue; }
+        a = road + node * AP_NODE_SIZE;
+        b = road + ((node + 1u) % n) * AP_NODE_SIZE;
+        rx = fx16(b) - fx16(a); rz = fx16(b + 8) - fx16(a + 8);
+        len = sqrt(rx * rx + rz * rz);
+        if (len < 1e-6) len = 1e-6;
+        cx = fx16(c + 0x0c) - fx16(a); cz = fx16(c + 0x14) - fx16(a + 8);
+        side = (cx * rz - cz * rx) / len;                       /* + right of the centre line */
+        fx = LDF32(c + 0xd4); fz = LDF32(c + 0xdc);
+        head = (atan2(fx, fz) - atan2(rx, rz)) * 180.0 / M_PI;
+        while (head > 180.0) head -= 360.0;
+        while (head < -180.0) head += 360.0;
+        v = sqrt((double)LDF32(c + 0xa0) * LDF32(c + 0xa0) + (double)LDF32(c + 0xa8) * LDF32(c + 0xa8));
+        k += snprintf(line + k, sizeof line - (size_t)k, " | %u %+.1f %+.0f %.0f", (unsigned)node, side, head, v);
+    }
+    rt_log("cars %.1f s (node, metres right of centre, heading vs road in degrees, m/s):%s", now / 1000.0, line);
+}
 
 int autopilot_drive(InputPad *pad) {
     uint32_t road, n, node, k, t;

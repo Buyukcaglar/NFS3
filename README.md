@@ -16,6 +16,9 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.3.1**, 2026-12-08: no more stripes on the road where headlights fall at night (#6, #8).
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.1),
+  [notes](docs/RELEASE_NOTES_v1.3.1.md).
 - **v1.3**, 2026-12-07: steering wheels with force feedback on Windows and PS3 (Logitech wheels
   on USB).
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3),
@@ -68,9 +71,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.3-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.3-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.3-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.3.1-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.3.1-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.3.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 

@@ -262,8 +262,10 @@ static void draw(const Cmd *c) {
         glEnable(GL_BLEND);
         glBlendFunc(SRC[s->blend_fn & 3], DST[s->blend_fn & 3]);
     } else glDisable(GL_BLEND);
-    if (s->depth_test) { glEnable(GL_DEPTH_TEST); glDepthFunc(CMP[s->depth_func & 7]); glDepthMask(s->depth_write ? GL_TRUE : GL_FALSE); }
+    if (s->depth_test) { glEnable(GL_DEPTH_TEST); glDepthFunc(CMP[s->depth_func & 7]); glDepthMask(s->depth_write && !gfx_light_pass(s) ? GL_TRUE : GL_FALSE); }
     else glDisable(GL_DEPTH_TEST);
+    if (gfx_light_pass(s)) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-(float)GFX_LIGHT_DEPTH_SLOPE, -(float)GFX_LIGHT_DEPTH_OFFSET); }   /* gfx.h */
+    else glDisable(GL_POLYGON_OFFSET_FILL);
     glUniform1i(G.u_textured, textured);
     if (textured) { glBindTexture(GL_TEXTURE_2D, G.tex[s->tex]); tex_params(s->tex, s); }
     glUniform1i(G.u_texop, s->texop);

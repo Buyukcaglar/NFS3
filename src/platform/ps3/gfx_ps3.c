@@ -96,7 +96,7 @@ static u32 white_off;
 
 /* state as last sent to the RSX, so unchanged state is not sent again */
 static struct {
-    int valid, tex, blend, bfn, atest, afunc, aref, dtest, dwrite, dfunc, linear, addr, tex_modes, aniso;
+    int valid, tex, blend, bfn, atest, afunc, aref, dtest, dwrite, dfunc, light, linear, addr, tex_modes, aniso;
     u32 attr_off;                       /* the vertex attributes are bound at this ring offset (0: not bound) */
     float op[4], flags[4], fog[4], scale[4];
 } cur;
@@ -738,17 +738,28 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
         rsxSetAlphaTestEnable(ctx, s->alpha_test ? GCM_TRUE : GCM_FALSE);
         rsxSetAlphaFunc(ctx, GCM_NEVER + (s->alpha_func & 7u), s->alpha_ref);
     }
-    if (!cur.valid || cur.dtest != s->depth_test || cur.dwrite != s->depth_write || cur.dfunc != s->depth_func) {
-        rsxSetDepthTestEnable(ctx, s->depth_test ? GCM_TRUE : GCM_FALSE);
-        rsxSetDepthFunc(ctx, GCM_NEVER + (s->depth_func & 7u));
-        rsxSetDepthWriteEnable(ctx, s->depth_test && s->depth_write ? GCM_TRUE : GCM_FALSE);
+    {
+        int dwrite = s->depth_write && !gfx_light_pass(s);      /* gfx.h */
+        if (!cur.valid || cur.dtest != s->depth_test || cur.dwrite != dwrite || cur.dfunc != s->depth_func) {
+            rsxSetDepthTestEnable(ctx, s->depth_test ? GCM_TRUE : GCM_FALSE);
+            rsxSetDepthFunc(ctx, GCM_NEVER + (s->depth_func & 7u));
+            rsxSetDepthWriteEnable(ctx, s->depth_test && dwrite ? GCM_TRUE : GCM_FALSE);
+        }
+    }
+    {   /* the game's lights on surfaces: a depth offset towards the viewer (gfx.h) */
+        int light = gfx_light_pass(s);
+        if (!cur.valid || cur.light != light) {
+            rsxSetPolygonOffsetFillEnable(ctx, light ? GCM_TRUE : GCM_FALSE);
+            if (light) rsxSetPolygonOffset(ctx, -(f32)GFX_LIGHT_DEPTH_SLOPE, -(f32)GFX_LIGHT_DEPTH_OFFSET);
+            cur.light = light;
+        }
     }
     bind_texture(s, id);
     set_const(c_op, cur.op, op[0], op[1], op[2], op[3]);
     set_const(c_flags, cur.flags, s->specular ? 1.0f : 0.0f, s->fog ? 1.0f : 0.0f, 0, 0);
     set_const(c_fogcol, cur.fog, ((s->fog_color >> 16) & 255) / 255.0f, ((s->fog_color >> 8) & 255) / 255.0f, (s->fog_color & 255) / 255.0f, 1);
     cur.blend = s->blend; cur.atest = s->alpha_test; cur.afunc = s->alpha_func; cur.aref = s->alpha_ref;
-    cur.dtest = s->depth_test; cur.dwrite = s->depth_write; cur.dfunc = s->depth_func;
+    cur.dtest = s->depth_test; cur.dwrite = s->depth_write && !gfx_light_pass(s); cur.dfunc = s->depth_func;
     cur.valid = 1;
 
     /* The attributes are bound once at the ring's start and each draw names its first vertex (the

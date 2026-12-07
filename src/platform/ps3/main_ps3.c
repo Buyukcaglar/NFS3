@@ -66,7 +66,19 @@ int main(void) {
         g_log_api = stat(APP_DIR "/USER/trace", &st) == 0;
         if (stat(APP_DIR "/USER/prof", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/prof"); rt_prof_start(); }
         if (stat(APP_DIR "/USER/smt_burn", &st) == 0) { extern int gfx_smt_burn; sysLv2FsUnlink(APP_DIR "/USER/smt_burn"); gfx_smt_burn = 1; }   /* gfx_ps3.c */
-        if (stat(APP_DIR "/USER/fixclock", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/fixclock"); rt_fixclock = 1; }   /* frame-locked game clock (core.c), one-shot */
+        if (stat(APP_DIR "/USER/carlog", &st) == 0) {   /* autopilot.h, one-shot; a number in the file: the long frame's ms */
+            extern int autopilot_carlog_on; extern uint32_t autopilot_hitch_ms;
+            FILE *f = fopen(APP_DIR "/USER/carlog", "r");
+            unsigned ms = 0;
+            if (f) { if (fscanf(f, "%u", &ms) == 1 && ms >= 100u && ms <= 10000u) autopilot_hitch_ms = ms; fclose(f); }
+            sysLv2FsUnlink(APP_DIR "/USER/carlog"); autopilot_carlog_on = 1;
+        }
+        if (stat(APP_DIR "/USER/fixclock", &st) == 0) {   /* frame-locked game clock (core.c), one-shot; a number in the file: its frame rate */
+            FILE *f = fopen(APP_DIR "/USER/fixclock", "r");
+            int fps = 0;
+            if (f) { if (fscanf(f, "%d", &fps) == 1 && fps >= 10) rt_fixclock_fps = fps; fclose(f); }
+            sysLv2FsUnlink(APP_DIR "/USER/fixclock"); rt_fixclock = 1;
+        }
         if (stat(APP_DIR "/USER/det", &st) == 0) {   /* deterministic mode (core.c), one-shot: every run the same frames;
                                                       * the file may give how often guest memory is hashed (frames) */
             FILE *f = fopen(APP_DIR "/USER/det", "r");

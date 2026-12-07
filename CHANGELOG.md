@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1: 2026-12-08
+
+- **Headlights at night** (#6, #8): no more stripes or flicker on the road where headlights (the
+  player's and the other cars') light it, on every platform.
+
 ## 1.3: 2026-12-07
 
 - **Steering wheels with force feedback** (#7). Windows: any wheel or joystick with its own driver,

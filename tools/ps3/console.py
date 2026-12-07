@@ -77,6 +77,16 @@ def delete(path):
     f.quit()
 
 
+def pad_off():
+    """webMAN's virtual pad (pad.ps3) stays plugged in after a press, in the first free slot: a game
+    started later then gives player 1 to it and the owner's DUALSHOCK 3 becomes player 2. Unplug it
+    after every use."""
+    try:
+        http('/pad.ps3?off', 15)
+    except Exception:
+        pass
+
+
 def in_game():
     return b'Not in-game' not in http('/klic.ps3')
 
@@ -192,8 +202,10 @@ def quit_own():
     for _ in range(10):
         time.sleep(1)
         if not in_game():
+            pad_off()
             print('back on the XMB (PS menu)')
             return
+    pad_off()
     try:
         http('/xmb.ps3$exit', 15)
     except Exception:
@@ -232,6 +244,8 @@ def run(keys, times, prefix):
         print('launching NFS3 (pad: cross)')
         http('/pad.ps3?cross')
         t0 = time.time()
+        time.sleep(1)
+        pad_off()
         for _ in range(20):
             time.sleep(1)
             if in_game():
@@ -276,5 +290,7 @@ if __name__ == '__main__':
     elif cmd == 'press':
         guard()
         http('/pad.ps3?' + sys.argv[2])
+        time.sleep(1)
+        pad_off()
     else:
         raise SystemExit(__doc__)
