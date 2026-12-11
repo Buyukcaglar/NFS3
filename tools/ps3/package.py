@@ -21,7 +21,7 @@ from ps3env import ROOT, WORK, SCETOOL, tool, env  # noqa: E402
 TITLE = 'Need for Speed III: Hot Pursuit'
 TITLE_ID = 'NFS300001'
 CONTENT_ID = 'UP0001-NFS300001_00-NFS3PS3NATIVE001'
-APP_VER = '01.31'
+APP_VER = '01.32'
 OUT = os.path.join(WORK, 'ps3')
 DEFAULT_DATA = os.path.join(WORK, 'game')      # disc fedata + gamedata with the Modern Patch applied
 # Game data shipped in USRDIR/GAME: the patched executable (loaded as data by the runtime), its settings

@@ -197,12 +197,16 @@ static InputPad g_pads[2];
 static uint32_t g_menu_held;            /* pad 1 buttons posted as menu keys, still held */
 static uint32_t g_remap_ms;             /* the prompt's last joystick read */
 static int g_remap_seen;                /* it has read at least once */
-static int remap_waiting(void) { return g_remap_seen && !rt_race_display && plat_ticks_ms() - g_remap_ms < 250u; }
-/* the pad's buttons as the joystick reports them: in the menus without those held for menu keys; in
- * the remap prompt without the triggers' button bits, so a trigger binds its analog axis */
+/* The race's pause menu opens the same Controllers screen and prompt over the race display
+ * (rt_race_display stays set), so the prompt is detected by its reads alone, in a race too. */
+static int remap_waiting(void) { return g_remap_seen && plat_ticks_ms() - g_remap_ms < 250u; }
+/* the pad's buttons as the joystick reports them: in the menus and the remap prompt without those held
+ * for menu keys (in a race cross is also a game button, so only in the prompt there); in the prompt
+ * without the triggers' button bits, so a trigger binds its analog axis */
 static uint32_t pad_buttons(const Dev *d) {
-    uint32_t b = g_pads[d->pad].buttons & (d->pad == 0 && !rt_race_display ? ~g_menu_held : ~0u);
-    if (remap_waiting()) b &= ~((1u << PAD_L2) | (1u << PAD_R2));
+    int waiting = remap_waiting();
+    uint32_t b = g_pads[d->pad].buttons & (d->pad == 0 && (!rt_race_display || waiting) ? ~g_menu_held : ~0u);
+    if (waiting) b &= ~((1u << PAD_L2) | (1u << PAD_R2));
     return b;
 }
 #define g_pad g_pads[0]
@@ -221,7 +225,8 @@ static int32_t axis_value(Dev *d, int a) {
     switch (a) {
     case 0: {   /* steering: the left stick, or in a race the D-pad's left and right (full lock) while
                  * held; in the menus the D-pad stays the arrow keys alone (pump_key_msgs) */
-        int lf = rt_race_display && ((p->buttons >> PAD_LEFT) & 1), rt = rt_race_display && ((p->buttons >> PAD_RIGHT) & 1);
+        int race = rt_race_display && !remap_waiting();     /* the pause menu's prompt: the D-pad is the POV */
+        int lf = race && ((p->buttons >> PAD_LEFT) & 1), rt = race && ((p->buttons >> PAD_RIGHT) & 1);
         v = lf != rt ? (lf ? -1.0f : 1.0f) : p->lx / 32768.0f;
         break;
     }

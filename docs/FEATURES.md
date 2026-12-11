@@ -1,4 +1,4 @@
-# Features (v1.3.1)
+# Features (v1.3.2)
 
 Everything here applies to every platform unless a platform is named.
 

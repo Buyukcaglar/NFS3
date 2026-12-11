@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2: 2026-12-11
+
+- **Controller remapping from the pause menu** (#5): the race's pause menu now works like the main
+  menu's Controllers screen: any button, the D-pad, a stick or a trigger can be bound (it had kept
+  only the button that opened the prompt).
+
 ## 1.3.1: 2026-12-08
 
 - **Headlights at night** (#6, #8): no more stripes or flicker on the road where headlights (the

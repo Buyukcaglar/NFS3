@@ -16,6 +16,9 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.3.2**, 2026-12-11: controls can be changed from the race's pause menu with a controller (#5).
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.2),
+  [notes](docs/RELEASE_NOTES_v1.3.2.md).
 - **v1.3.1**, 2026-12-08: no more stripes on the road where headlights fall at night (#6, #8).
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.1),
   [notes](docs/RELEASE_NOTES_v1.3.1.md).
@@ -71,9 +74,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.3.1-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.3.1-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.3.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.3.2-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.3.2-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.3.2-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 
