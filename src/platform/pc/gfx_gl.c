@@ -67,6 +67,7 @@ static struct {
     GLuint tex[MAX_TEX];
     uint8_t tex_linear[MAX_TEX], tex_addr[MAX_TEX], tex_mip[MAX_TEX], tex_levels[MAX_TEX], tex_auto[MAX_TEX];
     int sx0, sy0, sx1, sy1;
+    int px, py, pw, ph;                 /* where the last present put the display in the window (drawable pixels) */
 } G;
 
 /* ---- queue ------------------------------------------------------------------------ */
@@ -429,6 +430,7 @@ static void present(int vsync) {
     if ((int64_t)ww * G.H > (int64_t)wh * G.W) { dh = wh; dw = (int)((int64_t)wh * G.W / G.H); }
     else { dw = ww; dh = (int)((int64_t)ww * G.H / G.W); }
     dx = (ww - dw) / 2; dy = (wh - dh) / 2;
+    G.px = dx; G.py = dy; G.pw = dw; G.ph = dh;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, out);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
@@ -439,6 +441,26 @@ static void present(int vsync) {
     SDL_GL_SwapWindow(G.win);
     glEnable(GL_SCISSOR_TEST);
     bind_target();
+}
+
+/* A window position (SDL window coordinates, as mouse events give them) as 0..1 across the picture the
+ * game draws (its mode-sized surface where it has one); outside it the values go past 0..1. Render
+ * thread (where the events come). 0 before the first frame. */
+int gfx_window_to_game(int x, int y, float *u, float *v) {
+    int ww, wh, dw, dh;
+    float fx, fy;
+    if (!G.win || G.pw <= 0 || G.ph <= 0) return 0;
+    SDL_GetWindowSize(G.win, &ww, &wh);
+    SDL_GL_GetDrawableSize(G.win, &dw, &dh);
+    if (ww <= 0 || wh <= 0) return 0;
+    fx = ((float)x * dw / ww - G.px) / G.pw;          /* 0..1 across the display image */
+    fy = ((float)y * dh / wh - G.py) / G.ph;
+    if (G.small && G.dw > 0 && G.dh > 0) {             /* the mode-sized surface inside it */
+        fx = (fx * G.W - G.dx) / G.dw;
+        fy = (fy * G.H - G.dy) / G.dh;
+    }
+    *u = fx; *v = fy;
+    return 1;
 }
 
 static void execute(Cmd *c) {

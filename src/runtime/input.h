@@ -61,6 +61,14 @@ void input_wheel_fx(const WheelFx *fx);
  * whose own effects cannot hold the game's (the PS3's constant force, updated every few ms). */
 float wheelfx_force(const WheelFx *fx, float pos, uint32_t now_ms);
 
+/* The mouse (PC only; consoles report none). input_mouse_pos: 1 when it moved since the last call,
+ * with its position as 0..1 across the game's picture (beyond that outside it). input_mouse_button:
+ * the next queued button change (0 left, 1 right, 2 middle, 3 the first extra), 0 when none.
+ * input_mouse_wheel: wheel steps since the last call, + away from the user. */
+int input_mouse_pos(float *u, float *v);
+int input_mouse_button(int *button, int *down);
+int input_mouse_wheel(void);
+
 /* The system's on-screen keyboard (PS3 OSK, Vita IME dialog), for the game's text fields: open it
  * with a title and the current text (ASCII); then poll: 0 still open, 1 entered (ASCII text in out,
  * other characters dropped), -1 cancelled or not available. While it is open the pad reads as

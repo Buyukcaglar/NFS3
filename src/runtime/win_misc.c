@@ -28,7 +28,9 @@ API(MessageBoxA) {
 }
 API(GetSystemMetrics) {
     uint32_t i = ARG(0);
-    RET(1, i == 0 ? 1920 : i == 1 ? 1080 : 0);
+    /* SM_NETWORK (63): bit 0 = a network is present. The TCP/IP driver probe (0x4f7830) tests it
+     * before WSAStartup and socket; 0 left TCP/IP greyed out in Connect players (#13) */
+    RET(1, i == 0 ? 1920 : i == 1 ? 1080 : i == 63 ? 1 : 0);
 }
 API(CharUpperA) {
     uint32_t p = ARG(0);

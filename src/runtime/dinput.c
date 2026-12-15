@@ -79,11 +79,11 @@ static void put_str(uint32_t a, const char *s, uint32_t max) {
 }
 
 /* ---- device objects --------------------------------------------------------------- */
-/* The mouse is a still one: the game has no mouse here, but its in-race menus assume one. When the
- * keys move the selection the game parks its pointer on the new item and keeps whatever item is under
- * the pointer; without a mouse device the parked position is rescaled to nothing on every poll and
- * the selection drops back to none, so only Continue (the default) could be chosen. A mouse that never
- * moves keeps the parked position where the game put it. */
+/* The mouse. The game's menus keep the item under their pointer, and when the keys move the selection
+ * the game parks the pointer on the new item; without a mouse device the parked position is rescaled
+ * to nothing on every poll and the selection drops back to none (the race's pause menu could then
+ * only Continue). So there is always a mouse, and it stays still unless the host has one that moves
+ * (PC, #12: input_mouse_*): then the game's pointer is put under the host's cursor (mouse_sample). */
 enum { DEV_KEYBOARD, DEV_PAD, DEV_MOUSE };
 enum { O_AXIS, O_BUTTON, O_POV, O_KEY };
 
@@ -370,6 +370,43 @@ static void osk_tick(void) {
 static void pump_all(void) { pump_key_msgs(); osk_tick(); }
 __attribute__((constructor)) static void hook_key_msgs(void) { rt_input_hook = pump_all; }
 
+/* The game reads the mouse buffered (0x435310): X and Y events move its pointer (0x5f38f0, 0x5f38f4) by
+ * their value, kept inside the box at 0x5f38e0 (left, top, right, bottom: the screen it shows); the
+ * buttons' events are presses and releases. The host's position (0..1 across the picture) becomes a
+ * move from where the pointer is, counting moves still in the buffer, so the pointer lands right
+ * under the host's cursor whatever the resolution. No move while the host's mouse is still: the
+ * pointer the keys parked stays. */
+#define PTR_BOX 0x5f38e0u
+#define PTR_X 0x5f38f0u
+#define PTR_Y 0x5f38f4u
+static void mouse_sample(void) {
+    Dev *m = NULL;
+    float u, v;
+    int i, k, b, down, w;
+    for (i = 0; i < g_ndevs; i++) if (g_devs[i].kind == DEV_MOUSE && g_devs[i].acquired) m = &g_devs[i];
+    if (input_mouse_pos(&u, &v) && m) {
+        int axis;
+        for (axis = 0; axis < 2; axis++) {
+            float f = axis ? v : u;
+            int32_t lo = (int32_t)LD32(PTR_BOX + 4u * (uint32_t)axis), hi = (int32_t)LD32(PTR_BOX + 8u + 4u * (uint32_t)axis);
+            int32_t at = (int32_t)LD32(axis ? PTR_Y : PTR_X), to;
+            uint32_t n;
+            if ((k = fmt_index_of(m, axis)) < 0 || hi < lo) continue;
+            for (n = 0; n < m->evlen; n++) {   /* moves the game has not read yet */
+                const Ev *e = &m->ev[(m->evhead + n) & 255];
+                if (e->ofs == m->fmt_ofs[k]) at += (int32_t)e->data;
+            }
+            f = f < 0 ? 0 : f > 1 ? 1 : f;
+            to = lo + (int32_t)(f * (float)(hi - lo + 1));
+            if (to > hi) to = hi;
+            if (to != at) push_ev(m, m->fmt_ofs[k], (uint32_t)(to - at));
+        }
+    }
+    while (input_mouse_button(&b, &down))
+        if (m && (k = fmt_index_of(m, 3 + b)) >= 0) push_ev(m, m->fmt_ofs[k], down ? 0x80 : 0);
+    if ((w = input_mouse_wheel()) != 0 && m && (k = fmt_index_of(m, 2)) >= 0) push_ev(m, m->fmt_ofs[k], (uint32_t)(w * 120));
+}
+
 static void rumble_state(void);
 static void sample(void) {
     uint8_t dik;
@@ -407,6 +444,7 @@ static void sample(void) {
         }
         d->have_last = 1;
     }
+    mouse_sample();
     rumble_state();
 }
 

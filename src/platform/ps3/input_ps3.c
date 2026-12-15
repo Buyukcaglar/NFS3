@@ -293,3 +293,8 @@ int input_osk_poll(char *out, int size) {
     rt_log("osk: entered \"%s\"", out);
     return 1;
 }
+
+/* no mouse here */
+int input_mouse_pos(float *u, float *v) { (void)u; (void)v; return 0; }
+int input_mouse_button(int *button, int *down) { (void)button; (void)down; return 0; }
+int input_mouse_wheel(void) { return 0; }

@@ -1,4 +1,4 @@
-# Features (v1.3.2)
+# Features (v1.3.3)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -56,7 +56,10 @@ Everything here applies to every platform unless a platform is named.
   - the keyboard (the game's own keys);
   - the first game controller SDL finds, with the same layout as the PS3 and with rumble;
   - a steering wheel or joystick with its own driver, with force feedback through SDL's haptics
-    (lock, strength, axes and buttons in `USER/port.txt`).
+    (lock, strength, axes and buttons in `USER/port.txt`). The pedals are found from the first
+    values the wheel reports; combined pedals (one axis) work as gas and brake on that axis;
+  - the mouse in the menus, as in the original PC game: the game's pointer follows the system's
+    cursor, which is hidden over the picture; the buttons and the wheel work too.
 - **Split screen:** the game's Two Players mode (Single Race, Hot Pursuit, Knockout,
   Tournament), one view above the other.
   - PS3: a second DUALSHOCK 3 drives player 2 (bottom view); player 1 keeps the first. The second
@@ -122,7 +125,7 @@ jolts off the road. `low` halves the strength and keeps only the impacts.
     | `room=` | another room's code |
     | `password=` | that room's password |
 
-- **TCP/IP mode** uses the system's sockets directly.
+- **TCP/IP mode** uses the system's sockets directly (on every platform).
 - **Tested:** races between PCs, on the LAN and through the relay. Races with and between consoles use
   the same code but have not been tried yet.
 

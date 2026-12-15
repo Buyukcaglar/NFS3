@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.3.2
+Need for Speed III: Hot Pursuit - native Windows port, v1.3.3
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -41,6 +41,7 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    The game's Controllers menu changes them: choose an action, then press the button, trigger or
    stick to use. Pressing RT or LT there binds that trigger's own axis, so gas and brake work together.
    Controllers rumble with the game's force feedback.
+   The mouse works in the menus, as in the original PC game.
 
    Steering wheels (install the wheel's own driver): the wheel steers, the pedals are gas and brake,
    and the game's force feedback turns the wheel (its centring and pull, vibrations, crash jolts).
@@ -63,6 +64,7 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    finds the others' games (UDP ports 21800-21815). The same screen also joins this port's room in the
    nfs3.xyz lobby, where you can race other players of this port online. USER\online.txt changes it:
    online=0 for LAN only, name=, room=, password=.
+   TCP/IP (Network (TCP)) is there too, for games between PCs by address.
 
 NEEDS: Windows 10 or later (64-bit), a graphics card with OpenGL 2.1.
 

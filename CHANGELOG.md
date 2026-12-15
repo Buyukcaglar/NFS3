@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.3: 2026-12-15
+
+- **Steering wheel pedals** (#11): on a real wheel the pedals were not found (the wheel reports
+  nothing when it is opened), so the accelerator became half of a gas / brake lever and read 0 when
+  fully pressed. The pedals are now found from the first values the wheel reports, a wheel SDL maps
+  as a controller uses its triggers' axes, and a fully pressed lever no longer wraps to 0.
+- **Mouse in the menus** (#12, Windows): the game's pointer follows the mouse, and its buttons and
+  wheel work, as in the original PC game.
+- **TCP/IP network game** (#13): no longer greyed out in Connect players (the port told the game the
+  PC had no network).
+
 ## 1.3.2: 2026-12-11
 
 - **Controller remapping from the pause menu** (#5): the race's pause menu now works like the main

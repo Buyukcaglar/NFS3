@@ -210,3 +210,8 @@ void input_rumble2(float large, float small) { (void)large; (void)small; }
 /* no steering wheels on the Vita */
 int input_wheel(void) { return 0; }
 void input_wheel_fx(const WheelFx *fx) { (void)fx; }
+
+/* no mouse here */
+int input_mouse_pos(float *u, float *v) { (void)u; (void)v; return 0; }
+int input_mouse_button(int *button, int *down) { (void)button; (void)down; return 0; }
+int input_mouse_wheel(void) { return 0; }
