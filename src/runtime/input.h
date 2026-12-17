@@ -16,6 +16,11 @@ typedef struct InputPad {
     int16_t lx, ly, rx, ry;             /* -32768..32767, +y down */
     uint8_t l2, r2;                     /* analog triggers 0..255 */
     uint32_t buttons;                   /* 1 << PAD_* */
+    int own_pedals;                     /* a wheel with a separate axis for each pedal is in use (PC) */
+    /* PC: a wheel's buttons beyond the pad's, which are joystick buttons 17 up of their own (#11) */
+    uint32_t wheel_lr;                  /* 1 << PAD_L2 / PAD_R2: held by a wheel button, not by a pedal or trigger */
+    uint32_t ext;                       /* 1 << n: extra button n is down */
+    int8_t ext_pad[16];                 /* the pad button extra n works as until it is bound itself, -1 none */
 } InputPad;
 
 /* Current state: keys[] indexed by DirectInput key code (DIK_*), non-zero = down. */

@@ -37,7 +37,9 @@ static int g_script_loaded;
  *   buttons    wheel_buttons: the pad button each wheel button stands for, in order (cross, circle,
  *              square, triangle, l1, r1, l2, r2, select, start, l3, r3, up, down, left, right or
  *              none). The default suits Logitech's G29 / G920 layout: the right paddle shifts up and
- *              the left one down, as triangle and square do on the pad. The hat is the D-pad. */
+ *              the left one down, as triangle and square do on the pad. The hat is the D-pad.
+ *              A button with no pad button, or with one an earlier button has (the paddles), is also
+ *              a joystick button of its own, 17 up, so the Controllers screen can bind it (#11). */
 static SDL_Joystick *g_wheel;
 static SDL_Haptic *g_haptic;
 static int g_wheel_is_wheel, g_wheel_steer, g_wheel_gas = -1, g_wheel_brake = -1, g_wheel_lever = -1;
@@ -49,6 +51,7 @@ static int g_wheel_naxes;
 static int g_wheel_cfg_gas, g_wheel_cfg_brake;   /* port.txt, else the controller mapping's triggers; -1 none */
 static float g_wheel_scale = 1.0f;      /* steering: axis value times this is the game's -1..1 */
 static int8_t g_wheel_map[32];          /* wheel button -> PAD_* bit, -1 none */
+static int8_t g_wheel_ext[32];          /* wheel button -> extra button 0..15 (InputPad.ext), -1 none */
 static int g_haptic_fx[4] = {-1, -1, -1, -1};   /* SDL effects: spring, two waves, knock */
 static int g_haptic_run[4];             /* running (not every device reports an effect's status) */
 static unsigned g_haptic_ok;            /* SDL_HapticQuery */
@@ -106,12 +109,13 @@ void input_sdl_init(void) {
     if (getenv("NFS3_TEST_WHEEL")) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   /* test runs: no focused window */
     SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC);
     /* tests: NFS3_TEST_WHEEL=steer,accelerator,brake (-1..1, 0..1, 0..1) attaches a virtual wheel
-     * (steering, two pedals resting at +32767) that is held there from 5 s after start */
+     * (steering, two pedals resting at +32767) that is held there from 5 s after start, or follows a
+     * timeline: ms:steer,accelerator,brake[,buttons in hex];... */
     if (getenv("NFS3_TEST_WHEEL") && !x86_det) {
         SDL_VirtualJoystickDesc d;
         SDL_zero(d);
         d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-        d.type = SDL_JOYSTICK_TYPE_WHEEL; d.naxes = 3; d.nbuttons = 12; d.nhats = 1;
+        d.type = SDL_JOYSTICK_TYPE_WHEEL; d.naxes = 3; d.nbuttons = 25; d.nhats = 1;
         d.vendor_id = 0x046d; d.product_id = 0xc24f; d.name = "Test wheel";
         if (SDL_JoystickAttachVirtualEx(&d) < 0) rt_log("input: test wheel: %s", SDL_GetError());
     }
@@ -120,10 +124,22 @@ void input_sdl_init(void) {
 static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
     const char *t = getenv("NFS3_TEST_WHEEL");
     float st = 0, gas = 0, brk = 0;
+    unsigned buttons = 0;
+    int i;
     if (!t || !g_wheel_virtual) return;
     if (start && getenv("NFS3_TEST_WHEEL_LATE")) return;   /* as a real wheel: no values until the first update */
     /* until 5 s the wheel is held at rest, so the first values it reports are the resting ones */
-    if (!start && SDL_GetTicks() >= 5000) sscanf(t, "%f,%f,%f", &st, &gas, &brk);
+    if (!start && strchr(t, ':')) {      /* a timeline: the last step whose time has come */
+        const char *q = t;
+        while (q && *q) {
+            unsigned ms, bt = 0; float a, g, k;
+            if (sscanf(q, "%u:%f,%f,%f,%x", &ms, &a, &g, &k, &bt) < 4 || SDL_GetTicks() < ms) break;
+            st = a; gas = g; brk = k; buttons = bt;
+            q = strchr(q, ';');
+            if (q) q++;
+        }
+        for (i = 0; i < 25; i++) SDL_JoystickSetVirtualButton(j, i, (buttons >> i) & 1);
+    } else if (!start && SDL_GetTicks() >= 5000) sscanf(t, "%f,%f,%f", &st, &gas, &brk);
     SDL_JoystickSetVirtualAxis(j, 0, (Sint16)(st * 32767));
     SDL_JoystickSetVirtualAxis(j, 1, (Sint16)(32767 - gas * 65535));
     SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(32767 - brk * 65535));
@@ -152,6 +168,16 @@ static void wheel_buttons(void) {        /* g_wheel_map from wheel_buttons */
     SDL_strlcpy(buf, v, sizeof buf);
     for (t = SDL_strtokr(buf, ", ", &save); t && i < 32; t = SDL_strtokr(NULL, ", ", &save), i++)
         g_wheel_map[i] = (int8_t)pad_bit_of(t);
+    {
+        uint32_t used = 0;
+        int n = 0, have = SDL_JoystickNumButtons(g_wheel);
+        for (i = 0; i < 32; i++) {
+            int m = g_wheel_map[i];
+            g_wheel_ext[i] = -1;
+            if (i < have && n < 16 && (m < 0 || (used >> m & 1))) g_wheel_ext[i] = (int8_t)n++;
+            if (m >= 0) used |= 1u << m;
+        }
+    }
 }
 
 static void haptic_close(void) {         /* under g_m */
@@ -539,12 +565,20 @@ static void read_wheel(InputPad *pad) {  /* under g_m */
         if (brk > pad->l2) pad->l2 = brk;
     } else {
         uint8_t gas = pedal(g_wheel_gas), brk = pedal(g_wheel_brake);
+        pad->own_pedals = g_wheel_gas >= 0 && g_wheel_brake >= 0;
         if (gas > pad->r2) pad->r2 = gas;
         if (brk > pad->l2) pad->l2 = brk;
     }
     n = SDL_JoystickNumButtons(g_wheel);
-    for (i = 0; i < n && i < 32; i++)
-        if (g_wheel_map[i] >= 0 && SDL_JoystickGetButton(g_wheel, i)) pad->buttons |= 1u << g_wheel_map[i];
+    for (i = 0; i < n && i < 32; i++) {
+        int m = g_wheel_map[i], x = g_wheel_ext[i];
+        if (!SDL_JoystickGetButton(g_wheel, i)) continue;
+        if (x >= 0) { pad->ext |= 1u << x; pad->ext_pad[x] = (int8_t)m; }
+        else if (m >= 0) {
+            pad->buttons |= 1u << m;
+            if (m == PAD_L2 || m == PAD_R2) pad->wheel_lr |= 1u << m;
+        }
+    }
     if (SDL_JoystickNumHats(g_wheel) > 0) {
         h = SDL_JoystickGetHat(g_wheel, 0);
         if (h & SDL_HAT_UP) pad->buttons |= 1u << PAD_UP;
@@ -554,8 +588,8 @@ static void read_wheel(InputPad *pad) {  /* under g_m */
     }
     if (SDL_GetTicks() - g_wheel_log >= 10000u) {   /* the log shows what the wheel sends */
         g_wheel_log = SDL_GetTicks();
-        rt_log("input: wheel steering %.2f, accelerator %d, brake %d, buttons %x", (double)x,
-               g_wheel_lever >= 0 ? -1 : pedal(g_wheel_gas), g_wheel_lever >= 0 ? -1 : pedal(g_wheel_brake), pad->buttons);
+        rt_log("input: wheel steering %.2f, accelerator %d, brake %d, buttons %x, extra %x", (double)x,
+               g_wheel_lever >= 0 ? -1 : pedal(g_wheel_gas), g_wheel_lever >= 0 ? -1 : pedal(g_wheel_brake), pad->buttons, pad->ext);
     }
 }
 

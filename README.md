@@ -16,6 +16,10 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.3.4**, 2026-12-17: every steering wheel button can be bound (#11), and the Windows version
+  remembers the game folder.
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.4),
+  [notes](docs/RELEASE_NOTES_v1.3.4.md).
 - **v1.3.3**, 2026-12-15: wheel pedals found on real wheels (#11), the mouse in the menus on Windows
   (#12), TCP/IP network games no longer greyed out (#13).
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.3),
@@ -78,9 +82,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.3.3-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.3.3-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.3.3-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.3.4-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.3.4-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.3.4-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 

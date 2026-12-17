@@ -1,6 +1,7 @@
 /* PC reference build entry point.
  * Usage: nfs3 [--trace-api] [--prof] [--user DIR] <game directory>
  *   --user DIR   keep the game's saves, settings and log in DIR (default: USER beside this program)
+ * The game directory may be left out once one has worked: it is remembered in gamefolder.txt in USER.
  * The game directory holds the game with the Modern Patch v1.6.1 (nfs3.exe, fedata, gamedata).
  * Exit codes: 1 no usable game directory, 3 a fatal error in the game (see the log). */
 #include <stdio.h>
@@ -38,6 +39,35 @@ static int game_dir_ok(const char *root) {
     return 1;
 }
 
+/* the last game folder that worked, so that the program can be started with a double-click (#11) */
+static void folder_file(char *out, size_t size) {
+    char *base = g_user_root[0] ? NULL : SDL_GetBasePath();
+    if (g_user_root[0]) snprintf(out, size, "%s/gamefolder.txt", g_user_root);
+    else snprintf(out, size, "%sUSER/gamefolder.txt", base ? base : "./");
+    SDL_free(base);
+}
+static const char *folder_recall(void) {
+    static char dir[1024];
+    char name[1200];
+    FILE *f;
+    folder_file(name, sizeof name);
+    if (!(f = fopen(name, "r"))) return NULL;
+    if (!fgets(dir, sizeof dir, f)) dir[0] = 0;
+    fclose(f);
+    dir[strcspn(dir, "\r\n")] = 0;
+    return dir[0] ? dir : NULL;
+}
+static void folder_remember(const char *root) {
+    char name[1200], full[1024];
+    const char *was = folder_recall();
+    FILE *f;
+    if (!_fullpath(full, root, sizeof full) || (was && !strcmp(was, full))) return;
+    folder_file(name, sizeof name);
+    if (!(f = fopen(name, "w"))) return;
+    fprintf(f, "%s\n", full);
+    fclose(f);
+}
+
 int main(int argc, char **argv) {
     const char *root = NULL;
     int i;
@@ -47,6 +77,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]);
         else root = argv[i];
     }
+    if (!root) root = folder_recall();
     if (getenv("NFS3_TIME")) rt_prof_timers(getenv("NFS3_TIME"));
     {                                                  /* natives decline (native.c) */
         extern int native_off; extern uint32_t native_off_list[16];
@@ -78,10 +109,11 @@ int main(int argc, char **argv) {
     }
     if (!root || !game_dir_ok(root)) {
         const char *msg = !root
-            ? "Start this program with your game folder as its argument:\n\n  nfs3.exe \"C:\\Games\\Need for Speed III\"\n\n"
+            ? "Start this program once with your game folder as its argument:\n\n  nfs3.exe \"C:\\Games\\Need for Speed III\"\n\n"
+              "or drag the folder onto nfs3.exe. It is remembered: after that a double-click is enough.\n\n"
               "The folder holds Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 "
               "(nfs3.exe, fedata, gamedata). See README.txt."
-            : "This folder does not hold Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 "
+            : "The game folder does not hold Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 "
               "(nfs3.exe, fedata and gamedata were not all found). See README.txt.";
         fprintf(stderr, "%s\n", msg);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed III: Hot Pursuit", msg, NULL);
@@ -96,6 +128,8 @@ int main(int argc, char **argv) {
         snprintf(log, sizeof log, "%s/nfs3.log", g_user_root);
         rt_log_open(log);
     }
+    plat_mkdir(g_user_root);
+    folder_remember(root);
     /* the window takes the exe's icon (resource 1, CMakeLists.txt) when the build has one */
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");

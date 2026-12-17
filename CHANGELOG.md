@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.4: 2026-12-17
+
+- **Every steering wheel button can be bound** (#11, Windows): the R2 / L2 buttons, the paddles, the
+  shifter's gears and the buttons after them register in the Controllers screen, each with its own
+  letter. The paddles still shift by default until they are bound to something.
+- **Dead Zone screen** (#11, Windows): with a wheel whose pedals have their own axes, the Y axis stays
+  still, as in the original.
+- **The game folder is remembered** (Windows): start once with the folder as the argument (or drag it
+  onto `nfs3.exe`); after that a double-click is enough.
+
 ## 1.3.3: 2026-12-15
 
 - **Steering wheel pedals** (#11): on a real wheel the pedals were not found (the wheel reports

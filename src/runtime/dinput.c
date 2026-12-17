@@ -121,7 +121,12 @@ static const uint8_t SLOT_BUTTON[PAD_COUNT] = {
     PAD_SELECT, PAD_START, PAD_L3, PAD_R3, PAD_L2, PAD_R2, PAD_LEFT, PAD_RIGHT,
 };
 #endif
-#define N_PAD_OBJS (7 + PAD_COUNT)
+#if defined(__PPU__) || defined(__vita__)
+#define PAD_EXTRA 0
+#else
+#define PAD_EXTRA 16                    /* a wheel's extra buttons (InputPad.ext): joystick buttons 17 to 32 */
+#endif
+#define N_PAD_OBJS (7 + PAD_COUNT + PAD_EXTRA)
 #define N_KEY_OBJS 256
 #define N_MOUSE_OBJS 7                  /* X, Y, wheel, four buttons */
 #define DIDFT_RELAXIS 0x01u
@@ -141,6 +146,11 @@ static Obj obj_of(int kind, int i) {
         return o;
     }
     if (i < 7) return PAD_OBJS[i];
+    if (i >= 7 + PAD_COUNT) {           /* index PAD_COUNT up: extra button */
+        o.guid = &G_Button; o.kind = O_BUTTON; o.index = i - 7;
+        o.type = DIDFT_PSHBUTTON | MAKEINSTANCE(i - 7); o.name = "Wheel button";
+        return o;
+    }
     o.guid = &G_Button; o.kind = O_BUTTON; o.index = SLOT_BUTTON[i - 7];
     o.type = DIDFT_PSHBUTTON | MAKEINSTANCE(i - 7) | DIDFT_FFEFFECTTRIGGER;
     o.name = BUTTON_NAMES[o.index];
@@ -206,8 +216,27 @@ static int remap_waiting(void) { return g_remap_seen && plat_ticks_ms() - g_rema
 static uint32_t pad_buttons(const Dev *d) {
     int waiting = remap_waiting();
     uint32_t b = g_pads[d->pad].buttons & (d->pad == 0 && (!rt_race_display || waiting) ? ~g_menu_held : ~0u);
-    if (waiting) b &= ~((1u << PAD_L2) | (1u << PAD_R2));
+    if (waiting) b &= ~((1u << PAD_L2) | (1u << PAD_R2)) | g_pads[d->pad].wheel_lr;
     return b;
+}
+/* A wheel's extra buttons (the paddles, the shifter's gears...) are joystick buttons of their own, so
+ * each can be bound. By default some also work as a pad button (the paddles shift as triangle and
+ * square do): that holds until the game has the extra button itself bound to something, and not in the
+ * remap prompt, which takes the lowest button it sees. The game's bindings (0x4904d0): 13 words, or
+ * 2 x 13 in split screen; a button is 2 | number << 8 | joystick << 28. */
+static void ext_buttons(InputPad *p) {
+#if PAD_EXTRA
+    int split = LD32(0x6fd3b0u) == 1, n = split ? 26 : 13, i, k;
+    uint32_t tab = split ? 0x6fd240u : 0x6fd20cu;
+    if (!p->ext || remap_waiting()) return;
+    for (i = 0; i < PAD_EXTRA; i++) {
+        if (!((p->ext >> i) & 1) || p->ext_pad[i] < 0) continue;
+        for (k = 0; k < n && LD32(tab + 4u * (uint32_t)k) != (2u | (uint32_t)(PAD_COUNT + i) << 8); k++) ;
+        if (k == n) p->buttons |= 1u << p->ext_pad[i];
+    }
+#else
+    (void)p;
+#endif
 }
 #define g_pad g_pads[0]
 
@@ -233,8 +262,10 @@ static int32_t axis_value(Dev *d, int a) {
     case 1:     /* pedals: R2 pushes up (gas), L2 down (brake). The remap prompt takes the first axis that
                  * moves, and this one moves with either trigger: it reads centred there, so a trigger
                  * pressed in the prompt binds its own axis (Z = L2, Rz = R2, full range from rest) and
-                 * gas and brake then work at the same time */
-        v = remap_waiting() ? 0.0f : (p->l2 - p->r2) / 255.0f;
+                 * gas and brake then work at the same time. With a wheel's separate pedals it also
+                 * stays centred in the menus, as in the original, where each pedal moves its own axis
+                 * alone (the Dead Zone screen, #11); in a race the default controls drive with it */
+        v = remap_waiting() || (p->own_pedals && !rt_race_display) ? 0.0f : (p->l2 - p->r2) / 255.0f;
         break;
     case 2: v = p->l2 / 255.0f; break;
     case 3: v = p->rx / 32768.0f; break;
@@ -274,7 +305,9 @@ static uint32_t obj_value(Dev *d, int i) {
     case O_KEY: return g_keys[i] ? 0x80 : 0;
     case O_AXIS: return (uint32_t)axis_value(d, o.index);
     case O_POV: return pov_value(d);
-    default: return ((pad_buttons(d) >> o.index) & 1) ? 0x80 : 0;
+    default:
+        if (o.index >= PAD_COUNT) return ((g_pads[d->pad].ext >> (o.index - PAD_COUNT)) & 1) ? 0x80 : 0;
+        return ((pad_buttons(d) >> o.index) & 1) ? 0x80 : 0;
     }
 }
 
@@ -309,6 +342,7 @@ static void pump_key_msgs(void) {
     InputPad pad;
     while (input_key_msg(&dik, &down)) win_post_key(dik, down);
     input_poll(keys, &pad);
+    ext_buttons(&pad);
     if (pad.buttons != last) {
         for (i = 0; i < sizeof map / sizeof map[0]; i++) {
             uint32_t b = 1u << map[i].button;
@@ -414,6 +448,7 @@ static void sample(void) {
     static int select_was;
     int sel;
     input_poll(g_keys, &g_pad);
+    ext_buttons(&g_pad);
     {   /* player 2's pad: read while the game has its joystick in use, which also takes that pad
          * out of player 1's */
         int split = 0;

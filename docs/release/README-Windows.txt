@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.3.3
+Need for Speed III: Hot Pursuit - native Windows port, v1.3.4
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -22,10 +22,11 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 
 2. START THE GAME
 
-   Start nfs3.exe with the game folder as its argument, for example with a shortcut whose target is:
+   The first time, drag the game folder onto nfs3.exe, or start it with the folder as its argument:
        "C:\Ports\NFS3\nfs3.exe" "C:\NFS3\usa-asia_en-es\game"
    or let RecompLauncher (https://recomplauncher.com) do it: it reads recomplauncher.json and asks for
    the game folder.
+   The folder is remembered (USER\gamefolder.txt): after that, double-click nfs3.exe.
 
    Alt+Enter switches full screen. The window can be resized. The race is drawn at the screen's own
    resolution (4K on a 4K screen) and scaled to the window; USER\port.txt can set another (resolution).
@@ -46,7 +47,8 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    Steering wheels (install the wheel's own driver): the wheel steers, the pedals are gas and brake,
    and the game's force feedback turns the wheel (its centring and pull, vibrations, crash jolts).
    The paddles shift; the other buttons follow the pad's layout (Logitech G29 / G920 order), and
-   the Controllers menu changes them as for a controller. Other joysticks work the same way.
+   the Controllers menu changes them as for a controller: any wheel button can be chosen there (the
+   game calls both pedals "Axis Z", but they are separate axes). Other joysticks work the same way.
    In USER\port.txt: wheel_rotation (what the wheel's driver is set to, often 900 degrees) and
    wheel_lock (the game's full lock, default 270 degrees), wheel_force (strength, percent) and
    wheel_invert; the axes and buttons can be chosen there if they are not found by themselves.
