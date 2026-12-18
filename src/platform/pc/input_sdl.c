@@ -45,6 +45,7 @@ static SDL_Haptic *g_haptic;
 static int g_wheel_is_wheel, g_wheel_steer, g_wheel_gas = -1, g_wheel_brake = -1, g_wheel_lever = -1;
 static int g_wheel_rest[16];            /* each axis's resting end: +32767, -32768, or 0 (centred) */
 static uint8_t g_wheel_known[16];       /* the axis's first value has come (g_wheel_rest is set) */
+static uint8_t g_wheel_zero[16];        /* ... but it has read nothing but 0: centred for now (wheel_assign) */
 static int g_wheel_all_known;           /* every axis is in g_wheel_known */
 static int last_gas, last_brk, last_lever;   /* wheel_assign's last choice, for the log */
 static int g_wheel_naxes;
@@ -128,6 +129,11 @@ static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
     int i;
     if (!t || !g_wheel_virtual) return;
     if (start && getenv("NFS3_TEST_WHEEL_LATE")) return;   /* as a real wheel: no values until the first update */
+    if (getenv("NFS3_TEST_WHEEL_ZERO") && SDL_GetTicks() < 3000) {   /* as some wheels on Windows: every axis */
+        for (i = 0; i < 3; i++) SDL_JoystickSetVirtualAxis(j, i, 0);   /* reads 0 until real values come */
+        SDL_JoystickUpdate();
+        return;
+    }
     /* until 5 s the wheel is held at rest, so the first values it reports are the resting ones */
     if (!start && strchr(t, ':')) {      /* a timeline: the last step whose time has come */
         const char *q = t;
@@ -197,16 +203,29 @@ static void wheel_close(void) {          /* under g_m */
 }
 
 /* the pedals (or the lever) from the axes whose first value has come; logs when the choice changes.
- * Returns whether every axis is known. */
+ * Returns whether every axis is known for good.
+ * An axis that has read exactly 0 and nothing else may not have reported yet: on Windows some wheels
+ * and sticks read 0 on every axis when opened, pedals that rest at one end too (#11, v1.3.4: the
+ * accelerator then braked at rest and the brake did nothing). Such an axis counts as centred until
+ * it reports, and its first other value decides: straight from 0 to near one end, with no values
+ * between, is a pedal at rest reporting, not a pedal or stick moving from the centre. */
 static int wheel_assign(void) {          /* under g_m */
     int a, n = g_wheel_naxes, all = 1, gas = -1, brk = -1, lever = -1;
     Sint16 v;
     for (a = 0; a < n; a++) {
-        if (g_wheel_known[a]) continue;
-        if (!SDL_JoystickGetAxisInitialState(g_wheel, a, &v)) { all = 0; continue; }
-        g_wheel_known[a] = 1;
+        if (g_wheel_known[a] && !g_wheel_zero[a]) continue;
+        if (!g_wheel_known[a] && !SDL_JoystickGetAxisInitialState(g_wheel, a, &v)) { all = 0; continue; }
+        v = SDL_JoystickGetAxis(g_wheel, a);
+        if (a != g_wheel_steer && v == 0) {   /* nothing but 0 so far */
+            if (!g_wheel_known[a]) rt_log("input:   axis %d reads 0: centred until it reports", a);
+            g_wheel_known[a] = 1; g_wheel_zero[a] = 1; g_wheel_rest[a] = 0;
+            all = 0;
+            continue;
+        }
         g_wheel_rest[a] = a == g_wheel_steer ? 0 : v >= 24000 ? 32767 : v <= -24000 ? -32768 : 0;
-        rt_log("input:   axis %d first reads %d%s", a, v, a == g_wheel_steer ? " (steering)" : g_wheel_rest[a] ? ": rests at one end" : ": centred");
+        rt_log("input:   axis %d %s %d%s", a, g_wheel_zero[a] ? "reports, from 0 to" : "first reads", v,
+               a == g_wheel_steer ? " (steering)" : g_wheel_rest[a] ? ": rests at one end" : ": centred");
+        g_wheel_known[a] = 1; g_wheel_zero[a] = 0;
     }
     for (a = 0; a < n; a++) {
         if (!g_wheel_known[a] || !g_wheel_rest[a] || a == g_wheel_cfg_gas || a == g_wheel_cfg_brake) continue;
@@ -244,6 +263,7 @@ static void wheel_open(int index) {      /* under g_m */
     g_wheel_steer = rt_cfg_int("wheel_steer", 0);
     if (g_wheel_steer < 0 || g_wheel_steer >= n) g_wheel_steer = 0;
     memset(g_wheel_known, 0, sizeof g_wheel_known);
+    memset(g_wheel_zero, 0, sizeof g_wheel_zero);
     last_gas = last_brk = last_lever = -2;
     memset(g_wheel_rest, 0, sizeof g_wheel_rest);
     g_wheel_cfg_gas = g_wheel_cfg_brake = -1;

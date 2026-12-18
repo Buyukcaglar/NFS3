@@ -1,4 +1,4 @@
-# Features (v1.3.4)
+# Features (v1.3.5)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -56,7 +56,7 @@ Everything here applies to every platform unless a platform is named.
   - the keyboard (the game's own keys);
   - the first game controller SDL finds, with the same layout as the PS3 and with rumble;
   - a steering wheel or joystick with its own driver, with force feedback through SDL's haptics
-    (lock, strength, axes and buttons in `USER/port.txt`). The pedals are found from the first
+    (lock, strength, axes and buttons in `USER/port.txt`). The pedals are found from the first real
     values the wheel reports; combined pedals (one axis) work as gas and brake on that axis. Every wheel
     button can be bound in the Controllers screen;
   - the mouse in the menus, as in the original PC game: the game's pointer follows the system's

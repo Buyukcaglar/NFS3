@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.5: 2026-12-18
+
+- **Steering wheel pedals, again** (#11, Windows): v1.3.4 could take a wheel's pedals for a single
+  gas / brake lever when Windows reported every axis as 0 at first, so the accelerator braked at rest,
+  the brake did nothing, and in the Controllers screen any button bound "Axis Y". An axis that has
+  read nothing but 0 now waits for its first real value, and the pedals are found from that.
+
 ## 1.3.4: 2026-12-17
 
 - **Every steering wheel button can be bound** (#11, Windows): the R2 / L2 buttons, the paddles, the
