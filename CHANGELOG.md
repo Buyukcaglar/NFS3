@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.6: 2026-12-18
+
+- **Steering wheel lock** (#17, Windows): the port took every wheel to turn 900 degrees and put the
+  game's full lock at 270, so a wheel set to turn less (or a MOMO, which turns 240) reached full lock
+  at 20 to 40 degrees. As in the original, the wheel's whole turn is now the game's full lock;
+  `wheel_rotation` in `USER/port.txt` keeps the old way for a wide range such as 900 degrees. A
+  port.txt with the old default (900) gets the new one.
+- **Wheel names** (#17, Windows): the Controllers and Dead Zone screens show the wheel or controller
+  by its own name instead of "Controller".
+- **Typing a '.'** (#18): the '.' key (and the other punctuation keys and the number pad) typed
+  nothing in the game's text fields, so an IP address could not be entered to join a TCP/IP game.
+
 ## 1.3.5: 2026-12-18
 
 - **Steering wheel pedals, again** (#11, Windows): v1.3.4 could take a wheel's pedals for a single

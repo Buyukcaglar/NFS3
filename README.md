@@ -16,6 +16,10 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.3.6**, 2026-12-18: steering wheels turn as in the original (#17), wheels and controllers shown
+  by name, and '.' can be typed in IP addresses (#18).
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.6),
+  [notes](docs/RELEASE_NOTES_v1.3.6.md).
 - **v1.3.5**, 2026-12-18: steering wheel pedals found again on wheels that report 0 at first (#11).
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.5),
   [notes](docs/RELEASE_NOTES_v1.3.5.md).
@@ -85,9 +89,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.3.5-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.3.5-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.3.5-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.3.6-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.3.6-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.3.6-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 

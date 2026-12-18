@@ -19,9 +19,10 @@ static int g_script_loaded;
 /* ---- the wheel (or joystick) -------------------------------------------------------------------
  * Any joystick SDL has no game-controller mapping for, and any that SDL knows as a wheel (those are
  * never taken as controllers). Axes, read with USER/port.txt (wheel_* keys):
- *   steering   wheel_steer (axis number, default 0). A wheel turns wheel_rotation degrees lock to lock
- *              (what its driver is set to, Logitech G HUB and others: usually 900); the game's full
- *              lock is at wheel_lock degrees (default 270), so the steering is not a 900 degree crawl.
+ *   steering   wheel_steer (axis number, default 0). As in the original game the wheel's whole turn is
+ *              the game's full lock (#17), whatever its driver sets. wheel_rotation, when given above
+ *              wheel_lock (default 270), is how far the driver lets it turn lock to lock (900 for
+ *              example), and the game's full lock is then at wheel_lock degrees.
  *              A joystick that is not a wheel steers with its whole axis.
  *   pedals     an axis whose first reported value is at one end of its range is a pedal; in axis
  *              order the first is the accelerator and the second the brake (Logitech and most others:
@@ -117,7 +118,8 @@ void input_sdl_init(void) {
         SDL_zero(d);
         d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
         d.type = SDL_JOYSTICK_TYPE_WHEEL; d.naxes = 3; d.nbuttons = 25; d.nhats = 1;
-        d.vendor_id = 0x046d; d.product_id = 0xc24f; d.name = "Test wheel";
+        d.vendor_id = 0x046d; d.product_id = 0xc24f;
+        d.name = getenv("NFS3_TEST_WHEEL_NAME") ? getenv("NFS3_TEST_WHEEL_NAME") : "Test wheel";
         if (SDL_JoystickAttachVirtualEx(&d) < 0) rt_log("input: test wheel: %s", SDL_GetError());
     }
 }
@@ -281,7 +283,7 @@ static void wheel_open(int index) {      /* under g_m */
     if ((axis_cfg = rt_cfg_int("wheel_brake", -1)) >= 0 && axis_cfg < n) g_wheel_cfg_brake = axis_cfg;
     g_wheel_scale = 1.0f;
     if (g_wheel_is_wheel) {
-        int rot = rt_cfg_int("wheel_rotation", 900), lock = rt_cfg_int("wheel_lock", 270);
+        int rot = rt_cfg_int("wheel_rotation", 0), lock = rt_cfg_int("wheel_lock", 270);
         if (rot >= 40 && lock >= 40 && lock < rot) g_wheel_scale = (float)rot / (float)lock;
     }
     wheel_buttons();
@@ -624,6 +626,27 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
     }
     keyq_pad(pad);
     SDL_UnlockMutex(g_m);
+}
+
+/* The name the game shows for joystick pad (0 player 1's, 1 the second), as the original shows each
+ * device's own (#17): player 1's wheel, else its controller; NULL when there is none, or in det mode. */
+const char *input_pad_name(int pad) {
+    static char name[2][128];
+    const char *n = NULL;
+    if (x86_det || pad < 0 || pad > 1) return NULL;
+    SDL_LockMutex(g_m);
+    if (pad == 0) n = g_wheel ? SDL_JoystickName(g_wheel) : g_pad ? SDL_GameControllerName(g_pad) : NULL;
+    else n = g_pad2 ? SDL_GameControllerName(g_pad2) : NULL;
+    if (n && *n) {                      /* long names end at a word, to fit the menus' boxes: */
+        size_t k;                       /* "Logitech G923 Racing Wheel for PlayStation and PC" */
+        SDL_strlcpy(name[pad], n, sizeof name[pad]);
+        if (strlen(name[pad]) > 28) {
+            for (k = 28; k > 8 && name[pad][k] != ' '; k--) ;
+            name[pad][k > 8 ? k : 28] = 0;
+        }
+    }
+    SDL_UnlockMutex(g_m);
+    return n && *n ? name[pad] : NULL;
 }
 
 /* Two joysticks when a second controller is connected when the game looks (SDL reports the ones

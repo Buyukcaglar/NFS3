@@ -61,6 +61,8 @@ typedef struct WheelFx {
 } WheelFx;
 /* 1 while player 1 drives a device that takes forces (dinput.c then sends no rumble to it) */
 int input_wheel(void);
+/* PC: the name of joystick pad 0 / 1 (the wheel's or controller's own), NULL for the default */
+const char *input_pad_name(int pad);
 void input_wheel_fx(const WheelFx *fx);
 /* The force a WheelFx gives at a steering position (-1..1) and time, -1..1 (dinput.c): for a wheel
  * whose own effects cannot hold the game's (the PS3's constant force, updated every few ms). */

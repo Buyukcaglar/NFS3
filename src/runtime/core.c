@@ -644,14 +644,15 @@ static const char g_cfg_default[] =
 #elif !defined(__vita__)
     "\n"
     "# Steering wheels (and other joysticks), with force feedback; install the wheel's own driver.\n"
-    "# wheel_rotation: how far the wheel's driver lets it turn lock to lock (Logitech G HUB,\n"
-    "# Thrustmaster, Fanatec: often 900 degrees); the game's full lock is at wheel_lock degrees.\n"
+    "# wheel_rotation = 0 steers as the original game: the wheel's whole turn, as far as its driver\n"
+    "# (Logitech G HUB, Thrustmaster, Fanatec) lets it turn, is the game's full lock. To keep a wide\n"
+    "# setting such as 900 degrees, give it here: the game's full lock is then at wheel_lock degrees.\n"
     "# wheel_force: 0 (no forces) to 200 percent of what the game asks for; wheel_invert = 1 if the\n"
     "# forces push the wrong way. Steering, pedals and buttons are found by themselves; to choose\n"
     "# them, add wheel_steer, wheel_gas, wheel_brake (axis numbers from 0) or wheel_buttons (the pad\n"
     "# button for each wheel button in order: cross, circle, square, triangle, l1, r1, l2, r2,\n"
     "# select, start, l3, r3, up, down, left, right or none).\n"
-    "wheel_rotation = 900\n"
+    "wheel_rotation = 0\n"
     "wheel_lock = 270\n"
     "wheel_force = 100\n"
     "wheel_invert = 0\n"
@@ -692,6 +693,40 @@ static void cfg_parse(const char *text) {
     }
 }
 
+#if !defined(__PPU__) && !defined(__vita__)
+/* port.txt as v1.3 to v1.3.5 wrote it said wheel_rotation = 900: the steering scaled for a 900
+ * degree wheel, full lock at 270 degrees, too quick on wheels set to less or that turn less (#17).
+ * A file whose wheel lines are still those defaults gets the new ones, which steer as the original. */
+static void cfg_upgrade(const char *path, char **pbuf) {
+    static const char old_text[] =
+        "# wheel_rotation: how far the wheel's driver lets it turn lock to lock (Logitech G HUB,\n"
+        "# Thrustmaster, Fanatec: often 900 degrees); the game's full lock is at wheel_lock degrees.\n";
+    static const char new_text[] =
+        "# wheel_rotation = 0 steers as the original game: the wheel's whole turn, as far as its driver\n"
+        "# (Logitech G HUB, Thrustmaster, Fanatec) lets it turn, is the game's full lock. To keep a wide\n"
+        "# setting such as 900 degrees, give it here: the game's full lock is then at wheel_lock degrees.\n";
+    static const char old_val[] = "\nwheel_rotation = 900\n", new_val[] = "\nwheel_rotation = 0\n";
+    char *buf = *pbuf, *a = strstr(buf, old_text), *b = strstr(buf, old_val), *out, *o;
+    size_t n = strlen(buf);
+    FILE *f;
+    if (!a || !b || b < a) return;
+    out = (char *)malloc(n + sizeof new_text + 8);
+    o = out;
+    memcpy(o, buf, (size_t)(a - buf)); o += a - buf;
+    memcpy(o, new_text, sizeof new_text - 1); o += sizeof new_text - 1;
+    a += sizeof old_text - 1;
+    memcpy(o, a, (size_t)(b - a)); o += b - a;
+    memcpy(o, new_val, sizeof new_val - 1); o += sizeof new_val - 1;
+    b += sizeof old_val - 1;
+    memcpy(o, b, n - (size_t)(b - buf)); o += n - (size_t)(b - buf);
+    *o = 0;
+    if ((f = fopen(path, "wb"))) { fwrite(out, 1, (size_t)(o - out), f); fclose(f); }
+    rt_log("port.txt: wheel_rotation 900 (the old default) now 0, steering as the original game");
+    free(buf);
+    *pbuf = out;
+}
+#endif
+
 static void cfg_load(void) {
     char path[1200], *buf;
     FILE *f;
@@ -709,6 +744,9 @@ static void cfg_load(void) {
     n = (long)fread(buf, 1, (size_t)n, f);
     buf[n] = 0;
     fclose(f);
+#if !defined(__PPU__) && !defined(__vita__)
+    cfg_upgrade(path, &buf);
+#endif
     cfg_parse(buf);
     free(buf);
 }

@@ -123,6 +123,15 @@ static uint32_t vk_of(uint8_t d) {
     case 0xCB: return 0x25; case 0xCD: return 0x27; case 0xC9: return 0x21; case 0xD1: return 0x22;
     case 0xC7: return 0x24; case 0xCF: return 0x23; case 0xD2: return 0x2D; case 0xD3: return 0x2E;
     case 0xC5: return 0x13;
+    /* punctuation (VK_OEM_*, #18: the '.' of an IP address) and the number pad (Num Lock on). The
+     * pad's digits go as the digit keys: the game's text fields take '0'-'9' and not VK_NUMPAD0-9 */
+    case 0x0C: return 0xBD; case 0x0D: return 0xBB; case 0x1A: return 0xDB; case 0x1B: return 0xDD;
+    case 0x27: return 0xBA; case 0x28: return 0xDE; case 0x29: return 0xC0; case 0x2B: return 0xDC;
+    case 0x33: return 0xBC; case 0x34: return 0xBE; case 0x35: return 0xBF;
+    case 0x37: return 0x6A; case 0x4A: return 0x6D; case 0x4E: return 0x6B; case 0x53: return 0x6E; case 0xB5: return 0x6F;
+    case 0x52: return '0'; case 0x4F: return '1'; case 0x50: return '2'; case 0x51: return '3';
+    case 0x4B: return '4'; case 0x4C: return '5'; case 0x4D: return '6';
+    case 0x47: return '7'; case 0x48: return '8'; case 0x49: return '9';
     }
     if (d >= 0x02 && d <= 0x0B) return (uint32_t)row1[d - 0x02];
     if (d >= 0x10 && d <= 0x19) return (uint32_t)rowq[d - 0x10];
@@ -165,6 +174,17 @@ API(TranslateMessage) {
     if (LD32(pmsg + 4) != 0x0100u) RET(1, 0);
     if (vk == 0x0D || vk == 0x1B || vk == 0x08 || vk == 0x09 || vk == 0x20 || (vk >= '0' && vk <= '9')) ch = vk;
     else if (vk >= 'A' && vk <= 'Z') ch = g_vk_down[0x10] ? vk : vk + 32;
+    else if (vk >= 0x6A && vk <= 0x6F) ch = (uint32_t)"*+,-./"[vk - 0x6A];
+    else {                              /* punctuation, US layout: unshifted, shifted */
+        static const struct { uint8_t vk; char c, s; } oem[] = {
+            {0xBA, ';', ':'}, {0xBB, '=', '+'}, {0xBC, ',', '<'}, {0xBD, '-', '_'}, {0xBE, '.', '>'},
+            {0xBF, '/', '?'}, {0xC0, '`', '~'}, {0xDB, '[', '{'}, {0xDC, '\\', '|'}, {0xDD, ']', '}'},
+            {0xDE, '\'', '"'},
+        };
+        size_t k;
+        for (k = 0; k < sizeof oem / sizeof oem[0]; k++)
+            if (oem[k].vk == vk) ch = (uint8_t)(g_vk_down[0x10] ? oem[k].s : oem[k].c);
+    }
     if (!ch) RET(1, 0);
     rt_post(c->thread_id, LD32(pmsg), 0x0102u, ch, LD32(pmsg + 12));
     RET(1, 1);

@@ -1029,9 +1029,13 @@ static void fill_devinst(int kind, uint32_t p, int pad) {
         ST32(p + 36, 0x112);
         put_str(p + 40, "Mouse", 260); put_str(p + 300, "Mouse", 260);
     } else {
+        const char *n = NULL;
         put_guid(p + 4, pad ? &G_PadInstance2 : &G_PadInstance); put_guid(p + 20, &G_PadProduct);
         ST32(p + 36, 0x10404);
-        put_str(p + 40, pad ? "Controller 2" : "Controller", 260); put_str(p + 300, "Controller", 260);
+#if PAD_EXTRA
+        n = input_pad_name(pad);        /* PC: the wheel's or controller's own name (#17) */
+#endif
+        put_str(p + 40, n ? n : pad ? "Controller 2" : "Controller", 260); put_str(p + 300, n ? n : "Controller", 260);
         if (size >= 576) put_guid(p + 560, &G_PadProduct);
     }
 }

@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.3.5
+Need for Speed III: Hot Pursuit - native Windows port, v1.3.6
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -49,9 +49,11 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    The paddles shift; the other buttons follow the pad's layout (Logitech G29 / G920 order), and
    the Controllers menu changes them as for a controller: any wheel button can be chosen there (the
    game calls both pedals "Axis Z", but they are separate axes). Other joysticks work the same way.
-   In USER\port.txt: wheel_rotation (what the wheel's driver is set to, often 900 degrees) and
-   wheel_lock (the game's full lock, default 270 degrees), wheel_force (strength, percent) and
-   wheel_invert; the axes and buttons can be chosen there if they are not found by themselves.
+   As in the original, the wheel's whole turn is the game's full lock: set how far it turns in its
+   driver (Logitech G HUB: operating range). To keep a wide range such as 900 degrees, set
+   wheel_rotation in USER\port.txt to it; the game's full lock is then at wheel_lock (default 270).
+   Also there: wheel_force (strength, percent) and wheel_invert; the axes and buttons can be chosen
+   there if they are not found by themselves. The Controllers menu shows the wheel by its own name.
 
 4. SAVES AND LOG
 
