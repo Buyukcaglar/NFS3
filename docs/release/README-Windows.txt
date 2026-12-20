@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.3.6
+Need for Speed III: Hot Pursuit - native Windows port, v1.3.7
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -27,6 +27,8 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    or let RecompLauncher (https://recomplauncher.com) do it: it reads recomplauncher.json and asks for
    the game folder.
    The folder is remembered (USER\gamefolder.txt): after that, double-click nfs3.exe.
+   Or unpack this NFS3 folder into the game folder (so that it holds NFS3\nfs3.exe beside the game's
+   own nfs3.exe, fedata and gamedata) and double-click NFS3\nfs3.exe: it finds the game by itself.
 
    Alt+Enter switches full screen. The window can be resized. The race is drawn at the screen's own
    resolution (4K on a 4K screen) and scaled to the window; USER\port.txt can set another (resolution).
@@ -48,12 +50,19 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    and the game's force feedback turns the wheel (its centring and pull, vibrations, crash jolts).
    The paddles shift; the other buttons follow the pad's layout (Logitech G29 / G920 order), and
    the Controllers menu changes them as for a controller: any wheel button can be chosen there (the
-   game calls both pedals "Axis Z", but they are separate axes). Other joysticks work the same way.
+   game calls both pedals "Axis Z", but they are separate axes). Other joysticks (flight sticks,
+   HOTAS) work the same way, and the Controllers menu can choose any of their first six axes.
    As in the original, the wheel's whole turn is the game's full lock: set how far it turns in its
    driver (Logitech G HUB: operating range). To keep a wide range such as 900 degrees, set
    wheel_rotation in USER\port.txt to it; the game's full lock is then at wheel_lock (default 270).
    Also there: wheel_force (strength, percent) and wheel_invert; the axes and buttons can be chosen
    there if they are not found by themselves. The Controllers menu shows the wheel by its own name.
+
+   3D sound: choose D3D/EAX in the game's audio options. The sounds the game places in 3D are then
+   played around you, on every speaker Windows is set up for (stereo, quad, 5.1 or 7.1),
+   as the original did with a 3D sound card; nothing needs installing. The music and the sounds the
+   game mixes itself stay on the front speakers. With a new USER folder the game picks it by itself;
+   Stereo and Dolby Surround are still there. USER\port.txt: sound_3d, sound_channels.
 
 4. SAVES AND LOG
 

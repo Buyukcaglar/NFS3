@@ -656,6 +656,13 @@ static const char g_cfg_default[] =
     "wheel_lock = 270\n"
     "wheel_force = 100\n"
     "wheel_invert = 0\n"
+    "\n"
+    "# 3D sound: the game's D3D/EAX sound mode plays the sounds it places in 3D around you, on every\n"
+    "# speaker Windows is set up for (stereo, quad, 5.1, 7.1).\n"
+    "# sound_3d = 0 hides that mode. sound_channels = 0 uses as many speakers as Windows is set up\n"
+    "# for; 2, 4, 6 or 8 chooses.\n"
+    "sound_3d = 1\n"
+    "sound_channels = 0\n"
 #endif
     "\n"
     "# Language of the game's text: game (what the game folder's nfs3.ini says), english, german,\n"
@@ -705,17 +712,20 @@ static void cfg_upgrade(const char *path, char **pbuf) {
         "# wheel_rotation = 0 steers as the original game: the wheel's whole turn, as far as its driver\n"
         "# (Logitech G HUB, Thrustmaster, Fanatec) lets it turn, is the game's full lock. To keep a wide\n"
         "# setting such as 900 degrees, give it here: the game's full lock is then at wheel_lock degrees.\n";
-    static const char old_val[] = "\nwheel_rotation = 900\n", new_val[] = "\nwheel_rotation = 0\n";
-    char *buf = *pbuf, *a = strstr(buf, old_text), *b = strstr(buf, old_val), *out, *o;
+    /* the value line's newline before it may be the comment's own last one (nothing in between) */
+    static const char old_val[] = "\nwheel_rotation = 900\n", new_val[] = "wheel_rotation = 0\n";
+    char *buf = *pbuf, *a = strstr(buf, old_text), *a_end, *b, *out, *o;
     size_t n = strlen(buf);
     FILE *f;
-    if (!a || !b || b < a) return;
+    if (!a) return;
+    a_end = a + sizeof old_text - 1;
+    if (!(b = strstr(a_end - 1, old_val))) return;
     out = (char *)malloc(n + sizeof new_text + 8);
+    if (!out) return;
     o = out;
     memcpy(o, buf, (size_t)(a - buf)); o += a - buf;
     memcpy(o, new_text, sizeof new_text - 1); o += sizeof new_text - 1;
-    a += sizeof old_text - 1;
-    memcpy(o, a, (size_t)(b - a)); o += b - a;
+    if (b + 1 > a_end) { memcpy(o, a_end, (size_t)(b + 1 - a_end)); o += b + 1 - a_end; }
     memcpy(o, new_val, sizeof new_val - 1); o += sizeof new_val - 1;
     b += sizeof old_val - 1;
     memcpy(o, b, n - (size_t)(b - buf)); o += n - (size_t)(b - buf);

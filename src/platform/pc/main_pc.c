@@ -2,6 +2,7 @@
  * Usage: nfs3 [--trace-api] [--prof] [--user DIR] <game directory>
  *   --user DIR   keep the game's saves, settings and log in DIR (default: USER beside this program)
  * The game directory may be left out once one has worked: it is remembered in gamefolder.txt in USER.
+ * Without one, the program's own folder or the one above it is used when it holds the game (#21).
  * The game directory holds the game with the Modern Patch v1.6.1 (nfs3.exe, fedata, gamedata).
  * Exit codes: 1 no usable game directory, 3 a fatal error in the game (see the log). */
 #include <stdio.h>
@@ -68,6 +69,25 @@ static void folder_remember(const char *root) {
     fclose(f);
 }
 
+/* With no folder given or remembered: the folder this program is in, or the one above it, when it
+ * holds the game with the Modern Patch's nfs3.exe (#21): the release's NFS3 folder unpacked into the
+ * game folder starts with a double-click. */
+static const char *folder_near(void) {
+    static char dir[1100];
+    static const char *const up[] = {"", ".."};
+    char *base = SDL_GetBasePath(), exe[1200];
+    size_t i;
+    if (!base) return NULL;
+    for (i = 0; i < 2; i++) {
+        snprintf(dir, sizeof dir, "%s%s", base, up[i]);
+        if (!i && dir[0] && (dir[strlen(dir) - 1] == '/' || dir[strlen(dir) - 1] == '\\')) dir[strlen(dir) - 1] = 0;
+        snprintf(exe, sizeof exe, "%s/nfs3.exe", dir);
+        if (game_dir_ok(dir) && rt_guest_exe_check(exe) == 0) { SDL_free(base); return dir; }
+    }
+    SDL_free(base);
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     const char *root = NULL;
     int i;
@@ -78,6 +98,7 @@ int main(int argc, char **argv) {
         else root = argv[i];
     }
     if (!root) root = folder_recall();
+    if (!root || !game_dir_ok(root)) { const char *n = folder_near(); if (n) root = n; }
     if (getenv("NFS3_TIME")) rt_prof_timers(getenv("NFS3_TIME"));
     {                                                  /* natives decline (native.c) */
         extern int native_off; extern uint32_t native_off_list[16];

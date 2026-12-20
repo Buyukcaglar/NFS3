@@ -21,6 +21,10 @@ typedef struct InputPad {
     uint32_t wheel_lr;                  /* 1 << PAD_L2 / PAD_R2: held by a wheel button, not by a pedal or trigger */
     uint32_t ext;                       /* 1 << n: extra button n is down */
     int8_t ext_pad[16];                 /* the pad button extra n works as until it is bound itself, -1 none */
+    /* PC: a joystick that is not a wheel (a flight stick, a HOTAS) also shows its own first six axes as
+     * the game's X, Y, Z, Rx, Ry, Rz, as DirectInput did, so each can be bound (#22) */
+    int jraw;                           /* jaxis[] is set */
+    int16_t jaxis[6];                   /* -32768..32767 as the device reports them */
 } InputPad;
 
 /* Current state: keys[] indexed by DirectInput key code (DIK_*), non-zero = down. */

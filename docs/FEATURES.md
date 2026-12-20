@@ -1,4 +1,4 @@
-# Features (v1.3.6)
+# Features (v1.3.7)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -40,6 +40,9 @@ Everything here applies to every platform unless a platform is named.
 ## Sound
 
 - The game's own mixer, played at 48 kHz on the consoles: engine, effects, speech and music.
+- **Windows:** the game's D3D/EAX sound mode. The game's 3D sounds are played by the port, each placed
+  between the speakers nearest its direction, on whatever Windows is set up for (stereo, quad, 5.1,
+  7.1); the rest of the game's mix stays on the front pair. Nothing needs installing.
 
 ## Controls
 
@@ -60,7 +63,9 @@ Everything here applies to every platform unless a platform is named.
     values the wheel reports; combined pedals (one axis) work as gas and brake on that axis. Every wheel
     button can be bound in the Controllers screen, which shows the wheel or controller by its own name.
     As in the original, the wheel's whole turn (as its driver sets it) is the game's full lock;
-    `wheel_rotation` keeps a wide range such as 900 degrees with full lock at `wheel_lock`;
+    `wheel_rotation` keeps a wide range such as 900 degrees with full lock at `wheel_lock`.
+    A joystick that is not a wheel (a flight stick, a HOTAS) shows its first six axes to the game, each
+    of which can be bound;
   - the mouse in the menus, as in the original PC game: the game's pointer follows the system's
     cursor, which is hidden over the picture; the buttons and the wheel work too.
 - **Split screen:** the game's Two Players mode (Single Race, Hot Pursuit, Knockout,
@@ -89,6 +94,8 @@ back.
 | `rumble` | `off`, `low`, `high` | high |
 | `adhoc` (PS Vita) | `auto`, `on`, `off`: network play over wireless ad-hoc | auto |
 | `resolution` (Windows) | `auto` (the screen's own) or `WIDTHxHEIGHT`, e.g. `1920x1080` | auto |
+| `sound_3d` (Windows) | `1` offers the game's D3D/EAX sound mode, `0` hides it | 1 |
+| `sound_channels` (Windows) | `0` as many speakers as Windows is set up for, or `2`, `4`, `6`, `8` | 0 |
 | `language` | `game` (the game folder's `nfs3.ini`), `english`, `german`, `french`, `spanish`, `italian`, `swedish`: the game's text; speech follows where the game folder has it, else English | game |
 
 With `rumble = high` the pad also rumbles from the race itself, on top of the game's own force

@@ -251,6 +251,14 @@ static int32_t axis_value(Dev *d, int a) {
     float v, mag, dz, sat, lo = (float)d->rmin[a], hi = (float)d->rmax[a];
     int trigger = a == 2 || a == 5;
     const InputPad *p = &g_pads[d->pad];
+    /* a joystick's own axis (#22), where it is further out than the pad's; Z and Rz are the joystick's
+     * whole axis while the pad's trigger (or a pedal) is not pressed */
+    float j = p->jraw ? p->jaxis[a] / 32768.0f : 0.0f;
+    if (p->jraw && trigger && (a == 2 ? p->l2 : p->r2) <= 8) {
+        trigger = 0;
+        v = j;
+        goto shaped;
+    }
     switch (a) {
     case 0: {   /* steering: the left stick, or in a race the D-pad's left and right (full lock) while
                  * held; in the menus the D-pad stays the arrow keys alone (pump_key_msgs) */
@@ -272,6 +280,8 @@ static int32_t axis_value(Dev *d, int a) {
     case 4: v = p->ry / 32768.0f; break;
     default: v = p->r2 / 255.0f; break;
     }
+    if (p->jraw && !trigger && a != 0 && (j < 0 ? -j : j) > (v < 0 ? -v : v)) v = j;
+shaped:
     if (!trigger) {
         mag = v < 0 ? -v : v;
         dz = d->dead[a] / 10000.0f;

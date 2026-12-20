@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.7: 2026-12-20
+
+- **3D sound and surround** (#19, Windows): the game's D3D/EAX sound mode is offered again. The
+  original sound driver offered it on cards with hardware DirectSound3D; the port now plays the game's
+  3D sounds itself, each placed between the speakers nearest its direction, on whatever Windows is set
+  up for (stereo, quad, 5.1, 7.1). Nothing needs installing. A new USER folder starts in this mode, as
+  the original did on a 3D card. `USER/port.txt`: `sound_3d`, `sound_channels`. The game sends no EAX
+  effects itself; no reverb is added.
+- **Joystick axes** (#22, Windows): a joystick that is not a wheel (a flight stick, a HOTAS) showed only
+  its X axis and two axes taken for pedals. Its first six axes now reach the game as X, Y, Z, Rx, Ry
+  and Rz and can be bound in the Controllers screen.
+- **Game folder** (#21, Windows): with no folder given or remembered, nfs3.exe uses its own folder or
+  the one above it when the game is there, so the release's NFS3 folder unpacked into the game folder
+  starts with a double-click.
+
 ## 1.3.6: 2026-12-18
 
 - **Steering wheel lock** (#17, Windows): the port took every wheel to turn 900 degrees and put the

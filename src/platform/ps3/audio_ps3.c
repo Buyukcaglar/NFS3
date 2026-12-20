@@ -77,8 +77,11 @@ static void audio_loop(void *arg) {
     sysThreadExit(0);
 }
 
-int audio_open(uint32_t rate) {
+int audio_channels(void) { return 2; }
+
+int audio_open(uint32_t rate, int surround) {
     audioPortParam p;
+    (void)surround;               /* stereo only */
     if (!rate) return 0;
     step = (uint32_t)(((uint64_t)rate << 16) / OUT_RATE);
     wpos = rpos = 0; frac = 0;

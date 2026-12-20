@@ -118,7 +118,10 @@ void input_sdl_init(void) {
         SDL_zero(d);
         d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
         d.type = SDL_JOYSTICK_TYPE_WHEEL; d.naxes = 3; d.nbuttons = 25; d.nhats = 1;
-        d.vendor_id = 0x046d; d.product_id = 0xc24f;
+        if (getenv("NFS3_TEST_WHEEL_NAME") && !SDL_strcasestr(getenv("NFS3_TEST_WHEEL_NAME"), "wheel") &&
+            !SDL_strcasestr(getenv("NFS3_TEST_WHEEL_NAME"), "racing")) d.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;   /* a joystick (#22) */
+        d.vendor_id = 0x046d; d.product_id = 0xc24f;   /* a G29 */
+        if (d.type == SDL_JOYSTICK_TYPE_FLIGHT_STICK) { d.vendor_id = 0x044f; d.product_id = 0xb67c; }   /* a T.Flight Hotas 4 */
         d.name = getenv("NFS3_TEST_WHEEL_NAME") ? getenv("NFS3_TEST_WHEEL_NAME") : "Test wheel";
         if (SDL_JoystickAttachVirtualEx(&d) < 0) rt_log("input: test wheel: %s", SDL_GetError());
     }
@@ -137,7 +140,7 @@ static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
         return;
     }
     /* until 5 s the wheel is held at rest, so the first values it reports are the resting ones */
-    if (!start && strchr(t, ':')) {      /* a timeline: the last step whose time has come */
+    if (strchr(t, ':')) {               /* a timeline: the last step whose time has come (its first at once) */
         const char *q = t;
         while (q && *q) {
             unsigned ms, bt = 0; float a, g, k;
@@ -580,12 +583,16 @@ static void read_wheel(InputPad *pad) {  /* under g_m */
     if (x > 1) x = 1;
     if (x < -1) x = -1;
     if (abs((int)(x * 32767)) > abs(pad->lx)) pad->lx = (int16_t)(x * 32767);
-    if (g_wheel_lever >= 0) {
+    if (!g_wheel_is_wheel) {            /* a joystick: its own axes as well (#22) */
+        pad->jraw = 1;
+        for (i = 0; i < 6; i++) pad->jaxis[i] = i < g_wheel_naxes ? SDL_JoystickGetAxis(g_wheel, i) : 0;
+    }
+    if (g_wheel_lever >= 0 && g_wheel_is_wheel) {   /* a joystick's Y reaches the game as Y itself (#22) */
         int v = SDL_JoystickGetAxis(g_wheel, g_wheel_lever);   /* -32768..32767: -v >> 7 reaches 256 */
         uint8_t gas = (uint8_t)(v < 0 ? SDL_min((-v) >> 7, 255) : 0), brk = (uint8_t)(v > 0 ? SDL_min(v >> 7, 255) : 0);
         if (gas > pad->r2) pad->r2 = gas;
         if (brk > pad->l2) pad->l2 = brk;
-    } else {
+    } else if (g_wheel_lever < 0) {
         uint8_t gas = pedal(g_wheel_gas), brk = pedal(g_wheel_brake);
         pad->own_pedals = g_wheel_gas >= 0 && g_wheel_brake >= 0;
         if (gas > pad->r2) pad->r2 = gas;
