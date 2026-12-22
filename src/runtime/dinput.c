@@ -1235,3 +1235,53 @@ const HleEntry hle_dinput[] = {
     {"DINPUT", "DirectInputCreateA", d_DirectInputCreateA},
     {NULL, NULL, NULL}
 };
+
+/* ---- H-shifter (#24) ----------------------------------------------------------------- */
+/* The game only shifts one gear up or down at a time. Its timer callback turns the controls into one
+ * four-byte record a tick (0x79c338, player 1's: steering, gas, brake, buttons; 0x48f550) and 0x48fa10
+ * sends that on, to this race, its replay and the other players of a network game. rt_input_tick runs as
+ * that function is entered (X86_ENTER_HOOK, x86_trace.h): while the shifter's lever is in another gear
+ * than the car, it adds presses of shift up or shift down to the record, one gear each, until they
+ * agree. A race recorded this way replays like any other. The lever between gears leaves the car in its
+ * gear (the way through neutral takes a moment on every shift).
+ * With a manual gearbox the game puts a car in 4th or higher back in 3rd while it is slower than
+ * [+0x528 -> +0x1c4] * [+0x554] (against +0x4f4; 0x4a9769). The lever waits in 3rd until the car is a
+ * little faster than that, or the two would shift against each other several times a second.
+ *   car (0x5efac8[local player 0x6fd4f4]): +0x50b the gear it is in, 0 = R, 1 = N, 2 = 1st...;
+ *   +0x528 -> +8 how many there are, R and N among them; +0x1f0 its driver's index: his settings
+ *   (0x6fd548, 108 bytes each) start with 1 for an automatic gearbox. The game shifts on a press, not
+ *   while the button is held (0x48f6a0), so every press is followed by a tick without one. */
+#if !defined(__PPU__) && !defined(__vita__)
+#define SHIFT_UP 0x10u
+#define SHIFT_DOWN 0x20u
+static void shifter_tick(void) {
+    static int pressed, wait, from, last_lever;
+    uint32_t car, n, buttons = LD8(0x79c33bu);
+    int own = 0, lever, gear, want, i;
+    lever = input_gear(&own);
+    if (!lever || LD32(0x7d36a0u) || (int32_t)LD32(0x6fd3a0u) > 1) { pressed = wait = 0; last_lever = lever; return; }   /* paused, a replay */
+    if (LD32(0x6fd4f4u) > 7u && LD32(0x6fd3b0u) != 1) return;
+    car = LD32(0x5efac8u + 4u * (LD32(0x6fd3b0u) == 1 ? 0u : LD32(0x6fd4f4u)));
+    if (car < 0x10000u || LD32(car + 0x1f0u) > 7u || !LD32(car + 0x528u)) return;
+    if (LD32(0x6fd548u + 108u * LD32(car + 0x1f0u)) == 1) return;      /* automatic */
+    if (!own)                           /* found by itself: not when the game has one of its buttons bound */
+        for (i = 0; i < 13; i++) {
+            uint32_t b = LD32(0x6fd20cu + 4u * (uint32_t)i), k = b >> 8 & 0xFFu;
+            if ((b & 0xF00000FFu) == 2u && k >= PAD_COUNT + 2u && k <= PAD_COUNT + 8u) return;
+        }
+    n = LD32(LD32(car + 0x528u) + 8u);
+    if (n < 3 || n > 12) return;
+    gear = LD8(car + 0x50bu);
+    want = lever < 0 ? 0 : lever + 1;
+    if (want > (int)n - 1) want = (int)n - 1;   /* a car with fewer gears: its top one */
+    if (want > 4 && gear <= 4 && LDF32(car + 0x4f4u) < 1.03f * (float)(int32_t)LD32(LD32(car + 0x528u) + 0x1c4u) * LDF32(car + 0x554u)) want = 4;
+    if (lever != last_lever) { rt_log("shifter: lever %d, the car in %d of %u (0 R, 1 N, 2 first)", lever, gear, n); last_lever = lever; }
+    if (gear == want) { pressed = wait = 0; return; }
+    buttons &= ~(SHIFT_UP | SHIFT_DOWN);
+    if (pressed) { pressed = 0; wait = 16; }                    /* released for a tick; half a second for it to shift */
+    else if (wait && gear == from) wait--;
+    else { buttons |= want > gear ? SHIFT_UP : SHIFT_DOWN; pressed = 1; wait = 0; from = gear; }
+    ST8(0x79c33bu, buttons);
+}
+void rt_input_tick(void) { if (!x86_det) shifter_tick(); }
+#endif

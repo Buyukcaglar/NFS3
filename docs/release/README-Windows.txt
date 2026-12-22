@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.3.7
+Need for Speed III: Hot Pursuit - native Windows port, v1.3.8
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -57,6 +57,12 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    wheel_rotation in USER\port.txt to it; the game's full lock is then at wheel_lock (default 270).
    Also there: wheel_force (strength, percent) and wheel_invert; the axes and buttons can be chosen
    there if they are not found by themselves. The Controllers menu shows the wheel by its own name.
+
+   H-shifters: set Transmission to Manual for the car, and the car follows the lever (between gears it
+   stays in the last one). Logitech's shifter on a G29 or G923 (PlayStation version) is found by
+   itself, unless you have bound one of its gears in the Controllers menu. For others, add a line to
+   USER\port.txt with the shifter's wheel button numbers, counted from 0, 1st gear first and reverse
+   last: wheel_gears = 12, 13, 14, 15, 16, 17, 18. wheel_gears = off turns it off.
 
    3D sound: choose D3D/EAX in the game's audio options. The sounds the game places in 3D are then
    played around you, on every speaker Windows is set up for (stereo, quad, 5.1 or 7.1),

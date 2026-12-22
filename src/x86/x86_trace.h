@@ -11,9 +11,19 @@ extern unsigned int x86_trace_pos;
 extern volatile int x86_enter_all;
 void x86_enter_slow(struct Cpu *c, unsigned int addr);
 void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* the same, as a function (natives) */
+/* PC: a hook as one tick's input goes out (0x48fa10; dinput.c, an H-shifter's shifts, #24). It is here
+ * and not in the lifted code, which the Vita's profile must match (build_vita.py --release). The address
+ * is a constant at each entry, so only that one function has the call. */
+#if !defined(__PPU__) && !defined(__vita__)
+void rt_input_tick(void);
+#define X86_ENTER_HOOK(a) do { if (__builtin_constant_p(a) && (a) == 0x48fa10u) rt_input_tick(); } while (0)
+#else
+#define X86_ENTER_HOOK(a) ((void)0)
+#endif
 #define X86_ENTER(a) do {                                                                  \
         unsigned int p_ = ++x86_trace_pos;                                                 \
         x86_trace_ring[p_ & (X86_TRACE_N - 1u)] = (a);                                     \
         if (__builtin_expect(x86_enter_all | !(p_ & 63u), 0)) x86_enter_slow(c, (a));      \
+        X86_ENTER_HOOK(a);                                                                 \
     } while (0)
 #endif

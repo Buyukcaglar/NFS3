@@ -41,6 +41,11 @@ static int g_script_loaded;
  *              the left one down, as triangle and square do on the pad. The hat is the D-pad.
  *              A button with no pad button, or with one an earlier button has (the paddles), is also
  *              a joystick button of its own, 17 up, so the Controllers screen can bind it (#11). */
+/*   gears      an H-shifter's buttons (#24), held while the lever is in a gear: wheel_gears = 1st, 2nd,
+ *              ... and reverse last (wheel button numbers from 0). auto knows Logitech's Driving Force
+ *              shifter on a G29 or G923 (PlayStation): 12 to 17, reverse 18; off = none. */
+static int g_gear_btn[10], g_gears;     /* the buttons, reverse last */
+static int g_gears_own;                 /* given in port.txt */
 static SDL_Joystick *g_wheel;
 static SDL_Haptic *g_haptic;
 static int g_wheel_is_wheel, g_wheel_steer, g_wheel_gas = -1, g_wheel_brake = -1, g_wheel_lever = -1;
@@ -191,6 +196,46 @@ static void wheel_buttons(void) {        /* g_wheel_map from wheel_buttons */
     }
 }
 
+static void wheel_gears(void) {          /* under g_m; g_gear_btn from wheel_gears */
+    const char *v = rt_cfg_str("wheel_gears", "auto");
+    uint16_t id = SDL_JoystickGetProduct(g_wheel);
+    int i, have = SDL_JoystickNumButtons(g_wheel);
+    g_gears = g_gears_own = 0;
+    if (!SDL_strcasecmp(v, "auto")) {
+        if (SDL_JoystickGetVendor(g_wheel) == 0x046d && (id == 0xc24f || id == 0xc266 || id == 0xc267) && have > 18)
+            for (i = 0; i < 7; i++) g_gear_btn[g_gears++] = 12 + i;
+    } else {
+        char buf[128], *t, *save = NULL;
+        SDL_strlcpy(buf, v, sizeof buf);
+        for (t = SDL_strtokr(buf, ", ", &save); t && g_gears < 10; t = SDL_strtokr(NULL, ", ", &save)) {
+            char *e;
+            long b = strtol(t, &e, 10);
+            if (e == t || *e || b < 0 || b >= have) {   /* off, or not one of this wheel's buttons */
+                if (SDL_strcasecmp(v, "off")) rt_log("input:   wheel_gears: \"%s\" is not one of the wheel's %d buttons: no shifter", t, have);
+                g_gears = 0;
+                break;
+            }
+            g_gear_btn[g_gears++] = (int)b;
+        }
+        if (g_gears == 1) g_gears = 0;
+        g_gears_own = g_gears > 0;
+    }
+    if (g_gears) rt_log("input:   H-shifter: gears 1 to %d from button %d, reverse button %d%s", g_gears - 1, g_gear_btn[0], g_gear_btn[g_gears - 1],
+                        g_gears_own ? " (port.txt)" : "");
+}
+
+int input_gear(int *own) {
+    int i, g = 0;
+    if (x86_det) return 0;
+    SDL_LockMutex(g_m);
+    if (g_wheel)
+        for (i = 0; i < g_gears && !g; i++)
+            if (SDL_JoystickGetButton(g_wheel, g_gear_btn[i])) g = i == g_gears - 1 ? -1 : i + 1;
+    *own = g_gears_own;
+    SDL_UnlockMutex(g_m);
+    return g;
+}
+
 static void haptic_close(void) {         /* under g_m */
     int k;
     if (!g_haptic) return;
@@ -294,6 +339,7 @@ static void wheel_open(int index) {      /* under g_m */
            g_wheel_is_wheel ? "wheel" : "joystick", SDL_JoystickName(j) ? SDL_JoystickName(j) : "?",
            SDL_JoystickGetVendor(j), SDL_JoystickGetProduct(j), SDL_IsGameController(index) ? ", mapped as a controller" : "",
            n, SDL_JoystickNumButtons(j), SDL_JoystickNumHats(j), g_wheel_steer, (double)g_wheel_scale);
+    wheel_gears();
     if (g_wheel_cfg_gas >= 0 || g_wheel_cfg_brake >= 0)
         rt_log("input:   pedals set: accelerator axis %d, brake axis %d", g_wheel_cfg_gas, g_wheel_cfg_brake);
     if (!(g_wheel_all_known = wheel_assign())) rt_log("input:   the pedals are sorted out when the axes report their first values");

@@ -16,6 +16,10 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.3.8**, 2026-12-22: on Windows the pause menu runs at the right speed and the race no longer
+  speeds up after it (#25), and the car can follow an H-shifter's lever (#24).
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.8),
+  [notes](docs/RELEASE_NOTES_v1.3.8.md).
 - **v1.3.7**, 2026-12-20: 3D sound (the game's D3D/EAX mode) with surround output on Windows (#19),
   every axis of a flight stick or HOTAS can be bound (#22), and the Windows version finds the game
   when unpacked into its folder (#21).
@@ -94,9 +98,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.3.7-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.3.7-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.3.7-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.3.8-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.3.8-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.3.8-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 

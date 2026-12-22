@@ -437,8 +437,18 @@ static void present(int vsync) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glBlitFramebuffer(0, 0, (GLint)G.W, (GLint)G.H, dx, dy, dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-    SDL_GL_SetSwapInterval(vsync ? 1 : 0);
-    SDL_GL_SwapWindow(G.win);
+    {   /* NFS3_FAKE_HZ=n (debug aid): no swap; presents paced as a display of n Hz would (remote desktop shows 32) */
+        static int hz = -1; static uint64_t next;
+        if (hz < 0) { const char *e = getenv("NFS3_FAKE_HZ"); hz = e ? atoi(e) : 0; }
+        if (hz > 0) {
+            uint64_t now, per = 1000000u / (uint32_t)hz;
+            glFinish();
+            now = plat_ticks_us();
+            if (next < now) next = now + per - (now - next) % per;
+            while ((now = plat_ticks_us()) < next) { if (next - now > 2000u) SDL_Delay(1); }
+            next += per;
+        } else { SDL_GL_SetSwapInterval(vsync ? 1 : 0); SDL_GL_SwapWindow(G.win); }
+    }
     glEnable(GL_SCISSOR_TEST);
     bind_target();
 }
@@ -643,6 +653,14 @@ void gfx_present(int vsync) {
     static uint32_t n;
     static uint64_t present_end_us;
     uint64_t p_start = plat_ticks_us();
+    {   /* NFS3_PACELOG=file (debug aid): one line a present: time, vsync, and the race loop's counters */
+        static FILE *pl; static int on = -1;
+        if (on < 0) { const char *e = getenv("NFS3_PACELOG"); on = e && (pl = fopen(e, "w")) != NULL; }
+        if (on && rt_race_display)
+            fprintf(pl, "%llu,%d,%u,%u,%u,%u,%u,%u,%d,%d,%.3f,%.3f\n", (unsigned long long)p_start, vsync, LD32(0x7d36a0u), LD32(0x79c4acu),
+                    LD32(0x5efdf8u), LD32(0x560104u), LD32(0x7d36acu), LD32(0x7d36b0u), (int)LD32(0x5e1130u), (int)LD32(0x5e1138u),
+                    LDF32(0x5e11c4u), LDF32(0x5e11ccu)), fflush(pl);
+    }
     if (present_end_us) rt_frame_stat(p_start - present_end_us, 0);
     rt_det_frame();
     if ((rt_prof_on() || rt_prof_timers_on() || rt_par_sound) && ++n % 100 == 0) sched_stats();     /* with --prof (or the parallel sound), as the consoles log it */
@@ -654,7 +672,18 @@ void gfx_present(int vsync) {
     {
         uint64_t w0 = plat_ticks_us(), w1;
         SDL_LockMutex(G.m);
-        while (G.frames_queued > 1) SDL_CondWait(G.frame_cv, G.m);     /* at most one frame in flight */
+        /* At most one frame in flight. The wait lets the other guest threads run, as Windows would: the
+         * race's pause menu draws without a pause of its own, so holding the token here starved the game's
+         * timer (0x48ed30), which then made up the lost ticks after the menu closed: the race ran too
+         * fast for up to a second (#25). Not in det mode, where threads switch at call sites alone. */
+        while (G.frames_queued > 1) {
+            Cpu *c = x86_det ? NULL : rt_running_cpu();
+            if (!c) { SDL_CondWait(G.frame_cv, G.m); continue; }
+            SDL_CondWaitTimeout(G.frame_cv, G.m, 1);
+            SDL_UnlockMutex(G.m);
+            rt_yield(c);
+            SDL_LockMutex(G.m);
+        }
         SDL_UnlockMutex(G.m);
         w1 = plat_ticks_us();
         rt_frame_record(w1 - p_start, w1 - w0, 0, 0, 0);    /* PC: no GPU or display timing; the wait is for the render thread */

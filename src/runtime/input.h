@@ -72,6 +72,10 @@ void input_wheel_fx(const WheelFx *fx);
  * whose own effects cannot hold the game's (the PS3's constant force, updated every few ms). */
 float wheelfx_force(const WheelFx *fx, float pos, uint32_t now_ms);
 
+/* PC: the gear an H-shifter's lever is in (#24): 1 up, -1 reverse, 0 when it is in none or there is no
+ * shifter. port.txt wheel_gears names its buttons; own: they were given there, not found by themselves. */
+int input_gear(int *own);
+
 /* The mouse (PC only; consoles report none). input_mouse_pos: 1 when it moved since the last call,
  * with its position as 0..1 across the game's picture (beyond that outside it). input_mouse_button:
  * the next queued button change (0 left, 1 right, 2 middle, 3 the first extra), 0 when none.
