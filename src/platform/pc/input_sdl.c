@@ -236,6 +236,100 @@ int input_gear(int *own) {
     return g;
 }
 
+/* ---- a Logitech wheel's rev lights (#26) --------------------------------------------------------
+ * The G27, G29 and G923 (PlayStation version) light them on the HID report F8 12 <mask> 00 00 00 00,
+ * bit 0 the first (outer, green) step to bit 4 the last (red) one, as Linux's lg4ff driver sends it.
+ * The G923's Xbox version speaks another protocol; the G920 has no lights. A thread of its own writes
+ * them, as a write can block. It also puts them out when the game stops saying what to show (a pause,
+ * the menus). port.txt: wheel_lights = 0 leaves them alone. */
+static SDL_mutex *g_lm;                 /* guards the four below; taken inside g_m, never around it */
+static SDL_cond *g_lc;
+static SDL_hid_device *g_light_dev;     /* what the thread writes to; the thread closes it */
+static int g_light_n, g_light_quit;
+static uint32_t g_light_at;
+static volatile int g_light_on;         /* a wheel with lights is in use (the test wheel: only logged) */
+static SDL_atomic_t g_light_done;
+
+static int lights_thread(void *arg) {
+    SDL_hid_device *dev = NULL;
+    int shown = 0, fails = 0;
+    (void)arg;
+    SDL_LockMutex(g_lm);
+    for (;;) {
+        uint32_t now = SDL_GetTicks();
+        int quit = g_light_quit, n = quit || now - g_light_at > 300u ? 0 : g_light_n;
+        int mask = n > 5 ? (now / 60u & 1u ? 31 : 0) : (1 << n) - 1;
+        SDL_hid_device *want = g_light_dev;
+        SDL_UnlockMutex(g_lm);
+        if (want != dev) {
+            if (dev) SDL_hid_close(dev);
+            dev = want; fails = 0;
+        }
+        if (mask != shown) {
+            if (dev && fails < 5) {
+                unsigned char r[8] = {0, 0xf8, 0x12, 0, 0, 0, 0, 0};   /* [0]: the report's number, none */
+                r[3] = (unsigned char)mask;
+                if (SDL_hid_write(dev, r, sizeof r) >= 0) fails = 0;
+                else if (++fails == 5) rt_log("input: the wheel does not take its rev lights: %s", SDL_GetError());
+            }
+            if (g_wheel_virtual) rt_log("input: rev lights %02x at %u ms", (unsigned)mask, now);
+            shown = mask;
+        }
+        SDL_LockMutex(g_lm);
+        if (quit) break;
+        SDL_CondWaitTimeout(g_lc, g_lm, n > 5 ? 20 : n ? 100 : 1000);
+    }
+    SDL_UnlockMutex(g_lm);
+    SDL_AtomicSet(&g_light_done, 1);
+    return 0;
+}
+
+static void lights_exit(void) {          /* at exit: they would stay lit */
+    int i;
+    SDL_LockMutex(g_lm); g_light_quit = 1; SDL_CondSignal(g_lc); SDL_UnlockMutex(g_lm);
+    for (i = 0; i < 50 && !SDL_AtomicGet(&g_light_done); i++) SDL_Delay(10);
+}
+
+static void lights_open(void) {          /* under g_m, the wheel just opened */
+    uint16_t id = SDL_JoystickGetProduct(g_wheel);
+    SDL_hid_device *dev = NULL;
+    if (SDL_JoystickGetVendor(g_wheel) != 0x046d || (id != 0xc24f && id != 0xc266 && id != 0xc29b)) return;
+    if (!rt_cfg_int("wheel_lights", 1)) { rt_log("input:   rev lights: off (port.txt)"); return; }
+    if (!g_wheel_virtual) {
+        SDL_hid_device_info *all = SDL_hid_enumerate(0x046d, id), *d;
+        for (d = all; d && !dev; d = d->next)
+            if (d->usage_page == 1 && d->usage == 4) dev = SDL_hid_open_path(d->path, 0);   /* the joystick itself */
+        if (all) SDL_hid_free_enumeration(all);
+        if (!dev) { rt_log("input:   rev lights: the wheel's HID device does not open (%s)", SDL_GetError()); return; }
+    }
+    if (!g_lm) {
+        SDL_Thread *t;
+        g_lc = SDL_CreateCond(); g_lm = SDL_CreateMutex();
+        t = g_lm && g_lc ? SDL_CreateThread(lights_thread, "rev lights", NULL) : NULL;
+        if (!t) { rt_log("input:   rev lights: %s", SDL_GetError()); if (dev) SDL_hid_close(dev); return; }
+        SDL_DetachThread(t);
+        atexit(lights_exit);
+    }
+    SDL_LockMutex(g_lm); g_light_dev = dev; g_light_n = 0; SDL_CondSignal(g_lc); SDL_UnlockMutex(g_lm);
+    g_light_on = 1;
+    rt_log("input:   rev lights%s", dev ? "" : " (test wheel: only logged)");
+}
+
+static void lights_close(void) {         /* under g_m */
+    g_light_on = 0;
+    if (g_lm) { SDL_LockMutex(g_lm); g_light_dev = NULL; g_light_n = 0; SDL_CondSignal(g_lc); SDL_UnlockMutex(g_lm); }
+}
+
+int input_has_rev_lights(void) { return g_light_on; }
+
+void input_rev_lights(int n) {
+    if (!g_light_on) return;
+    SDL_LockMutex(g_lm);
+    g_light_at = SDL_GetTicks();
+    if (n != g_light_n) { g_light_n = n; SDL_CondSignal(g_lc); }
+    SDL_UnlockMutex(g_lm);
+}
+
 static void haptic_close(void) {         /* under g_m */
     int k;
     if (!g_haptic) return;
@@ -248,6 +342,7 @@ static void haptic_close(void) {         /* under g_m */
 
 static void wheel_close(void) {          /* under g_m */
     haptic_close();
+    lights_close();
     if (g_wheel) SDL_JoystickClose(g_wheel);
     g_wheel = NULL;
 }
@@ -340,6 +435,7 @@ static void wheel_open(int index) {      /* under g_m */
            SDL_JoystickGetVendor(j), SDL_JoystickGetProduct(j), SDL_IsGameController(index) ? ", mapped as a controller" : "",
            n, SDL_JoystickNumButtons(j), SDL_JoystickNumHats(j), g_wheel_steer, (double)g_wheel_scale);
     wheel_gears();
+    lights_open();
     if (g_wheel_cfg_gas >= 0 || g_wheel_cfg_brake >= 0)
         rt_log("input:   pedals set: accelerator axis %d, brake axis %d", g_wheel_cfg_gas, g_wheel_cfg_brake);
     if (!(g_wheel_all_known = wheel_assign())) rt_log("input:   the pedals are sorted out when the axes report their first values");

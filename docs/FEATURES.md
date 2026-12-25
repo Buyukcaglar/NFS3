@@ -1,4 +1,4 @@
-# Features (v1.3.8)
+# Features (v1.3.9)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -65,6 +65,7 @@ Everything here applies to every platform unless a platform is named.
     As in the original, the wheel's whole turn (as its driver sets it) is the game's full lock;
     `wheel_rotation` keeps a wide range such as 900 degrees with full lock at `wheel_lock`.
     With a manual gearbox the car follows an H-shifter's lever (`wheel_gears`).
+    The rev lights of a Logitech G27, G29 or G923 (PlayStation version) show the engine speed (`wheel_lights`).
     A joystick that is not a wheel (a flight stick, a HOTAS) shows its first six axes to the game, each
     of which can be bound;
   - the mouse in the menus, as in the original PC game: the game's pointer follows the system's
@@ -96,6 +97,7 @@ back.
 | `adhoc` (PS Vita) | `auto`, `on`, `off`: network play over wireless ad-hoc | auto |
 | `resolution` (Windows) | `auto` (the screen's own) or `WIDTHxHEIGHT`, e.g. `1920x1080` | auto |
 | `wheel_gears` (Windows) | an H-shifter's wheel button numbers from 0: 1st gear first, reverse last; `auto` knows Logitech's on a G29 or G923 (PlayStation version); `off` | auto |
+| `wheel_lights` (Windows) | `1` a Logitech G27's, G29's or G923's (PlayStation version) rev lights show the engine speed, `0` leaves them off | 1 |
 | `sound_3d` (Windows) | `1` offers the game's D3D/EAX sound mode, `0` hides it | 1 |
 | `sound_channels` (Windows) | `0` as many speakers as Windows is set up for, or `2`, `4`, `6`, `8` | 0 |
 | `language` | `game` (the game folder's `nfs3.ini`), `english`, `german`, `french`, `spanish`, `italian`, `swedish`: the game's text; speech follows where the game folder has it, else English | game |

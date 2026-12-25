@@ -219,6 +219,36 @@ static uint32_t pad_buttons(const Dev *d) {
     if (waiting) b &= ~((1u << PAD_L2) | (1u << PAD_R2)) | g_pads[d->pad].wheel_lr;
     return b;
 }
+/* A shifter's lever in gear, or a switch, is a joystick button that stays down (#28). The Controllers
+ * screen opens only once no joystick button is down (0x43d650 waits for that, without a time limit: it
+ * hung with a lever in gear), and the remap prompt takes the lowest button that is down. So those reads
+ * leave out every button that has been down for HELD_MS: the screen opens, and the prompt takes the gear
+ * the lever is moved to, not the one it was in. */
+#if PAD_EXTRA
+#define HELD_MS 1000u
+static uint32_t g_held_ext, g_held_btn;
+static int g_hide_held;                 /* the joystick read being answered leaves them out */
+static uint32_t held_of(uint32_t down, uint32_t *was, uint32_t *since) {
+    uint32_t t = plat_ticks_ms(), held = 0;
+    int i;
+    for (i = 0; i < 32; i++) {
+        if (!((down >> i) & 1)) continue;
+        if (!((*was >> i) & 1)) since[i] = t;
+        else if (t - since[i] >= HELD_MS) held |= 1u << i;
+    }
+    *was = down;
+    return held;
+}
+static void held_buttons(const InputPad *p) {      /* at every input poll, before ext_buttons adds its own */
+    static uint32_t was_ext, was_btn, since_ext[32], since_btn[32];
+    g_held_ext = held_of(p->ext, &was_ext, since_ext);
+    g_held_btn = held_of(p->buttons, &was_btn, since_btn);
+}
+static int held_hidden(const Dev *d, int button) {
+    if (!g_hide_held || d->pad != 0) return 0;
+    return (int)((button >= PAD_COUNT ? g_held_ext >> (button - PAD_COUNT) : g_held_btn >> button) & 1);
+}
+#endif
 /* A wheel's extra buttons (the paddles, the shifter's gears...) are joystick buttons of their own, so
  * each can be bound. By default some also work as a pad button (the paddles shift as triangle and
  * square do): that holds until the game has the extra button itself bound to something, and not in the
@@ -316,6 +346,9 @@ static uint32_t obj_value(Dev *d, int i) {
     case O_AXIS: return (uint32_t)axis_value(d, o.index);
     case O_POV: return pov_value(d);
     default:
+#if PAD_EXTRA
+        if (held_hidden(d, o.index)) return 0;
+#endif
         if (o.index >= PAD_COUNT) return ((g_pads[d->pad].ext >> (o.index - PAD_COUNT)) & 1) ? 0x80 : 0;
         return ((pad_buttons(d) >> o.index) & 1) ? 0x80 : 0;
     }
@@ -352,6 +385,9 @@ static void pump_key_msgs(void) {
     InputPad pad;
     while (input_key_msg(&dik, &down)) win_post_key(dik, down);
     input_poll(keys, &pad);
+#if PAD_EXTRA
+    held_buttons(&pad);
+#endif
     ext_buttons(&pad);
     if (pad.buttons != last) {
         for (i = 0; i < sizeof map / sizeof map[0]; i++) {
@@ -945,6 +981,9 @@ API(dev_GetDeviceState) {
     {   /* the remap prompt reading (see g_remap_ms): 0x4358f0's frame holds 0x43be40's return address */
         uint32_t r = LD32(ESP + 0x28u);
         if (r == 0x43be83u || r == 0x43bed1u) { g_remap_ms = plat_ticks_ms(); g_remap_seen = 1; }
+#if PAD_EXTRA
+        g_hide_held = r == 0x43be83u || r == 0x43bed1u || r == 0x43d675u;   /* the prompt's two reads, the wait before the screen */
+#endif
     }
     if (!d) RET(3, DIERR_INVALIDPARAM);
     if (!d->acquired) RET(3, DIERR_NOTACQUIRED);
@@ -960,6 +999,9 @@ API(dev_GetDeviceState) {
         if (o.kind == O_AXIS || o.kind == O_POV) { if (d->fmt_ofs[k] + 4 <= size) ST32(out + d->fmt_ofs[k], v); }
         else if (d->fmt_ofs[k] < size) ST8(out + d->fmt_ofs[k], (uint8_t)v);
     }
+#if PAD_EXTRA
+    g_hide_held = 0;
+#endif
     RET(3, DI_OK);
 }
 API(dev_GetDeviceData) {
@@ -1254,15 +1296,19 @@ const HleEntry hle_dinput[] = {
 #if !defined(__PPU__) && !defined(__vita__)
 #define SHIFT_UP 0x10u
 #define SHIFT_DOWN 0x20u
+static uint32_t player_car(void) {      /* player 1's car, 0 when there is none */
+    uint32_t car;
+    if (LD32(0x6fd4f4u) > 7u && LD32(0x6fd3b0u) != 1) return 0;
+    car = LD32(0x5efac8u + 4u * (LD32(0x6fd3b0u) == 1 ? 0u : LD32(0x6fd4f4u)));
+    return car < 0x10000u || LD32(car + 0x1f0u) > 7u || !LD32(car + 0x528u) ? 0 : car;
+}
 static void shifter_tick(void) {
     static int pressed, wait, from, last_lever;
-    uint32_t car, n, buttons = LD8(0x79c33bu);
+    uint32_t car = player_car(), n, buttons = LD8(0x79c33bu);
     int own = 0, lever, gear, want, i;
     lever = input_gear(&own);
     if (!lever || LD32(0x7d36a0u) || (int32_t)LD32(0x6fd3a0u) > 1) { pressed = wait = 0; last_lever = lever; return; }   /* paused, a replay */
-    if (LD32(0x6fd4f4u) > 7u && LD32(0x6fd3b0u) != 1) return;
-    car = LD32(0x5efac8u + 4u * (LD32(0x6fd3b0u) == 1 ? 0u : LD32(0x6fd4f4u)));
-    if (car < 0x10000u || LD32(car + 0x1f0u) > 7u || !LD32(car + 0x528u)) return;
+    if (!car) return;
     if (LD32(0x6fd548u + 108u * LD32(car + 0x1f0u)) == 1) return;      /* automatic */
     if (!own)                           /* found by itself: not when the game has one of its buttons bound */
         for (i = 0; i < 13; i++) {
@@ -1283,5 +1329,21 @@ static void shifter_tick(void) {
     else { buttons |= want > gear ? SHIFT_UP : SHIFT_DOWN; pressed = 1; wait = 0; from = gear; }
     ST8(0x79c33bu, buttons);
 }
-void rt_input_tick(void) { if (!x86_det) shifter_tick(); }
+/* A wheel's rev lights (#26). The engine speed is [+0x590] of the car, its highest [+0x528 -> +0x1c4], in
+ * rpm. The game's own hint to shift is the digital rev counter, drawn in another colour above 5/6 of the
+ * highest (0x4837c1): the last light comes on there, the four before it on the way up. */
+static void lights_tick(void) {
+    static const float at[] = {0.60f, 0.66f, 0.72f, 0.78f, 5.0f / 6.0f, 0.97f};
+    static int n;
+    uint32_t car;
+    int32_t top;
+    float r = 0;
+    if (!input_has_rev_lights()) return;
+    car = LD32(0x7d36a0u) || (int32_t)LD32(0x6fd3a0u) > 1 ? 0 : player_car();       /* paused, a replay */
+    if (car && (top = (int32_t)LD32(LD32(car + 0x528u) + 0x1c4u)) > 0) r = (float)(int32_t)LD32(car + 0x590u) / (float)top;
+    while (n < 6 && r > at[n]) n++;
+    while (n > 0 && r < at[n - 1] - 0.01f) n--;     /* a little lower on the way down: no flicker at a step */
+    input_rev_lights(n);
+}
+void rt_input_tick(void) { if (!x86_det) { shifter_tick(); lights_tick(); } }
 #endif

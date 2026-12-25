@@ -75,6 +75,11 @@ float wheelfx_force(const WheelFx *fx, float pos, uint32_t now_ms);
 /* PC: the gear an H-shifter's lever is in (#24): 1 up, -1 reverse, 0 when it is in none or there is no
  * shifter. port.txt wheel_gears names its buttons; own: they were given there, not found by themselves. */
 int input_gear(int *own);
+/* PC: a wheel's rev lights (#26). input_rev_lights: how many of the five steps are lit, 6 = all of them
+ * flashing; to be called at every tick of a race: without a call for a moment they go out.
+ * input_has_rev_lights: 1 while a wheel that has them is in use. */
+int input_has_rev_lights(void);
+void input_rev_lights(int n);
 
 /* The mouse (PC only; consoles report none). input_mouse_pos: 1 when it moved since the last call,
  * with its position as 0..1 across the game's picture (beyond that outside it). input_mouse_button:

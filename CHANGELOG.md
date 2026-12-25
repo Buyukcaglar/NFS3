@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.9: 2026-12-25
+
+- **Rev lights** (#26, Windows): the rev lights of a Logitech G27, G29 or G923 (PlayStation version)
+  follow the engine speed. The last one comes on where the game's own rev counter changes colour, and
+  they all flash near the limiter. `wheel_lights = 0` in `USER\port.txt` leaves them off.
+- **Controllers screen with a shifter** (#28, Windows): the screen no longer hangs when it is opened with
+  an H-shifter's lever in gear, or with any other wheel or joystick button held. "Enter new control"
+  ignores the gear the lever is already in and takes the one it is moved to.
+
 ## 1.3.8: 2026-12-22
 
 - **Pause menu speed** (#25, Windows): while the race's pause menu was open the game's clock ran slow
