@@ -13,10 +13,17 @@ void x86_enter_slow(struct Cpu *c, unsigned int addr);
 void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* the same, as a function (natives) */
 /* PC: a hook as one tick's input goes out (0x48fa10; dinput.c, an H-shifter's shifts, #24). It is here
  * and not in the lifted code, which the Vita's profile must match (build_vita.py --release). The address
- * is a constant at each entry, so only that one function has the call. */
+ * is a constant at each entry, so only that one function has the call. The same for the dashboard's
+ * steering wheel (0x488470, its argument the car) and the turn of a point it is drawn with (0x496bf0; #29). */
 #if !defined(__PPU__) && !defined(__vita__)
 void rt_input_tick(void);
-#define X86_ENTER_HOOK(a) do { if (__builtin_constant_p(a) && (a) == 0x48fa10u) rt_input_tick(); } while (0)
+void rt_wheel_car(struct Cpu *c);
+void rt_wheel_turn(struct Cpu *c);
+#define X86_ENTER_HOOK(a) do {                                                             \
+        if (__builtin_constant_p(a) && (a) == 0x48fa10u) rt_input_tick();                  \
+        if (__builtin_constant_p(a) && (a) == 0x488470u) rt_wheel_car(c);                  \
+        if (__builtin_constant_p(a) && (a) == 0x496bf0u) rt_wheel_turn(c);                 \
+    } while (0)
 #else
 #define X86_ENTER_HOOK(a) ((void)0)
 #endif

@@ -21,10 +21,12 @@ typedef struct InputPad {
     uint32_t wheel_lr;                  /* 1 << PAD_L2 / PAD_R2: held by a wheel button, not by a pedal or trigger */
     uint32_t ext;                       /* 1 << n: extra button n is down */
     int8_t ext_pad[16];                 /* the pad button extra n works as until it is bound itself, -1 none */
-    /* PC: a joystick that is not a wheel (a flight stick, a HOTAS) also shows its own first six axes as
-     * the game's X, Y, Z, Rx, Ry, Rz, as DirectInput did, so each can be bound (#22) */
+    /* PC: a joystick that is not a wheel (a flight stick, a HOTAS) also shows its own first eight axes as
+     * the game's X, Y, Z, Rx, Ry, Rz and two sliders, as DirectInput did, so each can be bound (#22) */
     int jraw;                           /* jaxis[] is set */
-    int16_t jaxis[6];                   /* -32768..32767 as the device reports them */
+    int jn;                             /* how many it has, at most 8 */
+    int16_t jaxis[8];                   /* -32768..32767 as the device reports them */
+    uint8_t pad_l2, pad_r2;             /* with jraw: l2, r2 of a controller alone, without the joystick's axes taken as pedals */
 } InputPad;
 
 /* Current state: keys[] indexed by DirectInput key code (DIK_*), non-zero = down. */
@@ -73,7 +75,8 @@ void input_wheel_fx(const WheelFx *fx);
 float wheelfx_force(const WheelFx *fx, float pos, uint32_t now_ms);
 
 /* PC: the gear an H-shifter's lever is in (#24): 1 up, -1 reverse, 0 when it is in none or there is no
- * shifter. port.txt wheel_gears names its buttons; own: they were given there, not found by themselves. */
+ * shifter. port.txt wheel_gears names its buttons; own: 1 they were given there, 0
+ * found by themselves, -1 no shifter. */
 int input_gear(int *own);
 /* PC: a wheel's rev lights (#26). input_rev_lights: how many of the five steps are lit, 6 = all of them
  * flashing; to be called at every tick of a race: without a call for a moment they go out.

@@ -69,9 +69,9 @@ int gfx_stop(uint32_t ms);
 
 /* The surface drawn to. w = 0: the display (the default). Otherwise a w x h surface of its own
  * (a mode smaller than the display): viewport, clear, draw, read and write then use its
- * coordinates, and each present shows it scaled by sc at (ox, oy) on the display, filtered, with
+ * coordinates, and each present shows it scaled by scx across and sc down at (ox, oy) on the display, filtered, with
  * black around it. */
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy);
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy);
 
 void gfx_viewport(int x0, int y0, int x1, int y1);
 void gfx_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
@@ -102,7 +102,7 @@ void gfx_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1);   /* rows y
 /* PC reference build: the driver's calls go through the command capture first (gfxcap.c), which
  * hashes them in order for the deterministic check and then calls the renderer. */
 #ifdef GFX_CAPTURE
-void gfxcap_target(uint32_t w, uint32_t h, float sc, float ox, float oy);
+void gfxcap_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy);
 void gfxcap_viewport(int x0, int y0, int x1, int y1);
 void gfxcap_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
 void gfxcap_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n);

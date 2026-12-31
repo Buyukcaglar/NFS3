@@ -24,6 +24,7 @@ void x86_cpuid(Cpu *c) {
 API(MessageBoxA) {
     rt_log("MessageBox [%s]: %s", ARG(2) ? gstr(ARG(2)) : "", ARG(1) ? gstr(ARG(1)) : "");
     rt_dump(c);
+    if (rt_message_hook && ARG(1)) rt_message_hook(gstr(ARG(1)));
     RET(4, 1);
 }
 API(GetSystemMetrics) {

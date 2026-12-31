@@ -17,6 +17,8 @@ char g_host_root[1024];
 char g_user_root[1024];
 char g_guest_cwd[260] = GUEST_ROOT;
 int g_log_api;
+const char *volatile rt_waiting;
+char rt_last_file[96];
 
 static uint16_t *g_fn_map;              /* code address -> function index + 1 */
 static uint32_t g_last_error;
@@ -597,7 +599,7 @@ void x86_enter_slow(Cpu *c, uint32_t addr) {
 static FILE *g_log;                     /* consoles have no stderr: log to a file */
 #define LOG (g_log ? g_log : stderr)
 
-void rt_log_open(const char *path) { g_log = fopen(path, "w"); }
+int rt_log_open(const char *path) { return (g_log = fopen(path, "w")) != NULL; }
 
 /* ---- port options: USER/port.txt ----------------------------------------------------------- */
 static const char g_cfg_default[] =
@@ -608,6 +610,9 @@ static const char g_cfg_default[] =
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 2 or 4 samples. On the PS3 it costs\n"
     "# frame rate in busy race scenes (about 40 down to 30 fps with 2), so it starts off.\n"
     "antialias = 0\n"
+    "\n"
+    "# The TV's shape: 16:9 or 4:3. The game's menu has it too: Options > Graphics > Screen Size.\n"
+    "aspect = 16:9\n"
 #elif defined(__vita__)
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 4 samples (costs about 0.5 ms of GPU time).\n"
     "antialias = 4\n"
@@ -615,6 +620,9 @@ static const char g_cfg_default[] =
     "# Race resolution: auto (the monitor's own, e.g. 3840x2160 on a 4K screen) or WIDTHxHEIGHT\n"
     "# (e.g. 1920x1080, lighter for older graphics cards). The menus and movies stay 640x480, scaled.\n"
     "resolution = auto\n"
+    "\n"
+    "# Full screen at the start: 0 = a window, 1 = full screen. Alt+Enter switches at any time.\n"
+    "fullscreen = 0\n"
     "\n"
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 2, 4 or 8 samples.\n"
     "antialias = 4\n"
@@ -656,11 +664,16 @@ static const char g_cfg_default[] =
     "# G29 or G923 (PlayStation version); for others give the shifter's wheel button numbers (from 0) for\n"
     "# 1st, 2nd, ... and reverse last, such as 12, 13, 14, 15, 16, 17, 18; off = none.\n"
     "# wheel_lights = 0 leaves the rev lights of a Logitech G27, G29 or G923 (PlayStation version) off.\n"
+    "# Between gears for a second is neutral.\n"
+    "# wheel_animation: how far the steering wheel on the dashboard turns lock to lock: game = as in the\n"
+    "# original (180 degrees, less at speed), lock = as far as yours at the game's full lock (wheel_lock),\n"
+    "# or degrees.\n"
     "wheel_rotation = 0\n"
     "wheel_lock = 270\n"
     "wheel_force = 100\n"
     "wheel_invert = 0\n"
     "wheel_gears = auto\n"
+    "wheel_animation = game\n"
     "wheel_lights = 1\n"
     "\n"
     "# 3D sound: the game's D3D/EAX sound mode plays the sounds it places in 3D around you, on every\n"
@@ -779,6 +792,44 @@ const char *rt_cfg_str(const char *key, const char *def) {
     return def;
 }
 
+/* For an option the game's own menu changes: the key's line gets the new value, or the file a new line
+ * at its end; the rest stays as it is. */
+void rt_cfg_save(const char *key, const char *val) {
+    char path[1200], *buf, *p, *hit = NULL, *hit_end = NULL;
+    size_t klen = strlen(key), n = 0;
+    FILE *f;
+    int i;
+    rt_cfg_str(key, NULL);              /* the file is loaded (and written, if there was none) */
+    for (i = g_ncfg - 1; i >= 0 && strcmp(g_cfg[i].key, key); i--) {}
+    if (i < 0 && g_ncfg < 32) { i = g_ncfg++; snprintf(g_cfg[i].key, sizeof g_cfg[0].key, "%s", key); }
+    if (i >= 0) snprintf(g_cfg[i].val, sizeof g_cfg[0].val, "%s", val);
+    snprintf(path, sizeof path, "%s/port.txt", g_user_root[0] ? g_user_root : g_host_root);
+    if (!(buf = (char *)malloc(65536 + 1))) return;
+    if ((f = fopen(path, "rb"))) {
+        n = fread(buf, 1, 65536, f);
+        i = fgetc(f) != EOF;
+        fclose(f);
+        if (i) { free(buf); rt_log("port.txt: too long, %s = %s not saved", key, val); return; }
+    }
+    buf[n] = 0;
+    for (p = buf; *p; ) {
+        char *e = strchr(p, '\n'), *k = p;
+        if (!e) e = p + strlen(p);
+        while (*k == ' ' || *k == '\t') k++;
+        if (!strncmp(k, key, klen)) {
+            k += klen;
+            while (*k == ' ' || *k == '\t') k++;
+            if (*k == '=') { hit = p; hit_end = e; if (e > p && e[-1] == '\r') hit_end--; }     /* the last one counts, as in rt_cfg_str */
+        }
+        p = *e ? e + 1 : e;
+    }
+    if (!(f = fopen(path, "wb"))) { free(buf); rt_log("port.txt: cannot be written, %s = %s not saved", key, val); return; }
+    if (hit) { fwrite(buf, 1, (size_t)(hit - buf), f); fprintf(f, "%s = %s", key, val); fwrite(hit_end, 1, (size_t)(buf + n - hit_end), f); }
+    else { fwrite(buf, 1, n, f); fprintf(f, "%s\n%s = %s\n", n && buf[n - 1] != '\n' ? "\n" : "", key, val); }
+    if (fclose(f)) rt_log("port.txt: writing %s = %s failed", key, val);
+    free(buf);
+}
+
 int rt_cfg_int(const char *key, int def) {
     const char *v = rt_cfg_str(key, NULL);
     return v && *v ? atoi(v) : def;
@@ -840,14 +891,22 @@ static void watch_hit(Cpu *c, uint32_t addr) {
     fflush(LOG);
 }
 
+void (*rt_message_hook)(const char *text);
+
 void rt_fatal(Cpu *c, const char *fmt, ...) {
     va_list ap;
+    char text[600];
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
     va_start(ap, fmt);
     fprintf(LOG, "FATAL: ");
     vfprintf(LOG, fmt, ap);
     va_end(ap);
     fputc('\n', LOG);
     rt_dump(c);
+    if (g_log) fflush(g_log);
+    if (rt_message_hook) rt_message_hook(text);     /* the log keeps running: the other threads still do */
     if (g_log) fclose(g_log);
     exit(3);
 }

@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.4.0: 2026-12-31
+
+- **Force feedback no longer pulls to one side on rough ground** ([#29](https://github.com/Buyukcaglar/NFS3/issues/29), Windows): on gravel, wood
+  and cobblestone the vibration could turn into a steady pull with some wheels' drivers, because the port kept
+  sending it again while it played. It is now sent only when it changes, and always plays whole cycles.
+- **The dashboard's steering wheel** ([#29](https://github.com/Buyukcaglar/NFS3/issues/29), Windows): `wheel_animation` in
+  `USER/port.txt` sets how far it turns: `lock` as far as your own wheel at the game's full lock, or a
+  number of degrees lock to lock. The default, `game`, is the original's 180 degrees, less at speed.
+- **Neutral with an H-shifter** ([#24](https://github.com/Buyukcaglar/NFS3/issues/24), Windows): the lever left between gears for a second puts the
+  car in neutral; a quicker shift goes straight to the next gear.
+- **`wheel_rotation` for every wheel** (Windows): it had no effect on a wheel that Windows' game controller
+  list does not know as one, such as the PXN V99.
+- **4:3 picture** (PS3): Options > Graphics > Screen Size chooses 16:9 or 4:3 (`aspect` in
+  `USER/port.txt`). At 480 and 576 lines 4:3 fills the screen; at 720p and 1080p it stands in the middle.
+- **Full screen** ([#30](https://github.com/Buyukcaglar/NFS3/issues/30), Windows): `--fullscreen` and `--windowed` on the command line are no longer
+  taken for the game folder, `fullscreen` in `USER/port.txt` chooses how the game starts, and a
+  `resolution` the display can't show falls back to one it can.
+- **Error messages** ([#30](https://github.com/Buyukcaglar/NFS3/issues/30), Windows): an error that ends the program opens a message window. Where the game folder can't
+  be written, the saves go to `%APPDATA%\NFS3`.
+- **All eight joystick axes** ([#22](https://github.com/Buyukcaglar/NFS3/issues/22), Windows): both sliders of a flight stick or HOTAS can be bound
+  too, and Z and Rz stay themselves.
+- **Freeze on entering a race** ([#20](https://github.com/Buyukcaglar/NFS3/issues/20), PS3): not reproduced. When no picture comes for 10 seconds,
+  `USER/nfs3.log` now says what the game is waiting for.
+- **Linux** ([#23](https://github.com/Buyukcaglar/NFS3/issues/23)): the README describes how players run the Windows version with Lutris and Bottles.
+
 ## 1.3.9: 2026-12-25
 
 - **Rev lights** (#26, Windows): the rev lights of a Logitech G27, G29 or G923 (PlayStation version)

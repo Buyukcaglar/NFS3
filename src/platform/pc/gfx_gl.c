@@ -27,6 +27,8 @@
 void input_sdl_init(void);
 void input_sdl_event(const SDL_Event *e);
 
+int gfx_fullscreen = -1;                /* main_pc.c: --fullscreen 1, --windowed 0; -1: port.txt fullscreen */
+
 enum { C_VIEWPORT, C_CLEAR, C_DRAW, C_PRESENT, C_TEXNEW, C_TEXUP, C_TEXFREE, C_READ, C_WRITE, C_TARGET };
 
 typedef struct Cmd {
@@ -144,6 +146,61 @@ static GLuint shader(GLenum type, const char *src) {
     return s;
 }
 
+/* the display-sized targets at G.W x G.H with G.samples: 1 when the card made them */
+static int targets_try(void) {
+    GLint max_tex = 0, max_rb = 0;
+    int ok, k;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rb);
+    if (max_rb < max_tex) max_tex = max_rb;
+    if (G.W > (uint32_t)max_tex || G.H > (uint32_t)max_tex) return 0;
+    for (k = 0; k < 16 && glGetError() != GL_NO_ERROR; k++) ;
+    glGenTextures(1, &G.rcolor);
+    glBindTexture(GL_TEXTURE_2D, G.rcolor);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)G.W, (GLsizei)G.H, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glGenFramebuffers(1, &G.rfbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, G.rfbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, G.rcolor, 0);
+    ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glGenRenderbuffers(1, &G.color);
+    glBindRenderbuffer(GL_RENDERBUFFER, G.color);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, G.samples, GL_RGBA8, (GLsizei)G.W, (GLsizei)G.H);
+    glGenRenderbuffers(1, &G.depth);
+    glBindRenderbuffer(GL_RENDERBUFFER, G.depth);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, G.samples, GL_DEPTH_COMPONENT24, (GLsizei)G.W, (GLsizei)G.H);
+    glGenFramebuffers(1, &G.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, G.color);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, G.depth);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) ok = 0;
+    if (glGetError() != GL_NO_ERROR) ok = 0;         /* out of memory, an unsupported size */
+    if (ok) return 1;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &G.fbo); glDeleteFramebuffers(1, &G.rfbo);
+    glDeleteRenderbuffers(1, &G.color); glDeleteRenderbuffers(1, &G.depth);
+    glDeleteTextures(1, &G.rcolor);
+    return 0;
+}
+
+/* A resolution or anti-aliasing the graphics card cannot do ended the game at the start with only a line
+ * in the log (#30): now without anti-aliasing, then at a common size, and it says so. */
+static void targets(void) {
+    const uint32_t W = G.W, H = G.H;
+    const int S = G.samples;
+    const struct { uint32_t w, h; int s; } t[] = {{W, H, S}, {W, H, 0}, {1920, 1080, S}, {1920, 1080, 0}, {1280, 720, 0}, {640, 480, 0}};
+    size_t i;
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        G.W = t[i].w; G.H = t[i].h; G.samples = t[i].s;
+        if (targets_try()) break;
+    }
+    if (i == sizeof t / sizeof t[0]) rt_fatal(NULL, "The graphics card cannot make the picture the game draws into (GL framebuffer incomplete).");
+    if (i) rt_log("gfx: %ux%u with %dx anti-aliasing is more than this graphics card can do: %ux%u with %dx",
+                  W, H, S ? S : 1, G.W, G.H, G.samples ? G.samples : 1);
+    rt_log("gfx: anti-aliasing %dx, anisotropic filtering %gx", G.samples ? G.samples : 1, (double)G.aniso);
+}
+
 static void gl_setup(void) {
     GLint ok = 0;
     G.prog = glCreateProgram();
@@ -167,8 +224,6 @@ static void gl_setup(void) {
     G.u_aref = glGetUniformLocation(G.prog, "u_aref");
     G.u_afunc = glGetUniformLocation(G.prog, "u_afunc");
     glUniform1i(glGetUniformLocation(G.prog, "u_tex"), 0);
-    glUniform2f(G.u_scale, 2.0f / (float)G.W, 2.0f / (float)G.H);
-    G.TW = G.W; G.TH = G.H;
 
     /* offscreen target at the console's output size; multisampled when anti-aliasing is on */
     {
@@ -186,27 +241,10 @@ static void gl_setup(void) {
             if (G.aniso > max_aniso) G.aniso = max_aniso;
             if (G.aniso < 1.0f) G.aniso = 1.0f;
         }
-        rt_log("gfx: anti-aliasing %dx, anisotropic filtering %gx", G.samples ? G.samples : 1, (double)G.aniso);
     }
-    glGenTextures(1, &G.rcolor);
-    glBindTexture(GL_TEXTURE_2D, G.rcolor);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)G.W, (GLsizei)G.H, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glGenFramebuffers(1, &G.rfbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, G.rfbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, G.rcolor, 0);
-    glGenRenderbuffers(1, &G.color);
-    glBindRenderbuffer(GL_RENDERBUFFER, G.color);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, G.samples, GL_RGBA8, (GLsizei)G.W, (GLsizei)G.H);
-    glGenRenderbuffers(1, &G.depth);
-    glBindRenderbuffer(GL_RENDERBUFFER, G.depth);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, G.samples, GL_DEPTH_COMPONENT24, (GLsizei)G.W, (GLsizei)G.H);
-    glGenFramebuffers(1, &G.fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, G.color);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, G.depth);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) rt_fatal(NULL, "GL framebuffer incomplete");
+    targets();
+    glUniform2f(G.u_scale, 2.0f / (float)G.W, 2.0f / (float)G.H);
+    G.TW = G.W; G.TH = G.H;
     glViewport(0, 0, (GLsizei)G.W, (GLsizei)G.H);
     glEnable(GL_SCISSOR_TEST);
     G.sx0 = 0; G.sy0 = 0; G.sx1 = (int)G.W; G.sy1 = (int)G.H;
@@ -535,10 +573,18 @@ static int render_thread(void *arg) {
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     G.win = SDL_CreateWindow("Need for Speed III: Hot Pursuit", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                              1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    /* full screen at the screen's own mode, as Alt+Enter: no mode is set that could fail */
+    if (G.win && !x86_det && (gfx_fullscreen >= 0 ? gfx_fullscreen : rt_cfg_int("fullscreen", 0)) &&
+        SDL_SetWindowFullscreen(G.win, SDL_WINDOW_FULLSCREEN_DESKTOP))
+        rt_log("gfx: no full screen (%s): in a window", SDL_GetError());
     if (!G.win) rt_fatal(NULL, "SDL window: %s", SDL_GetError());
     G.ctx = SDL_GL_CreateContext(G.win);
-    if (!G.ctx) rt_fatal(NULL, "GL context: %s", SDL_GetError());
+    if (!G.ctx) rt_fatal(NULL, "OpenGL does not start (the graphics card's driver may be missing): %s", SDL_GetError());
     SDL_GL_MakeCurrent(G.win, G.ctx);
+    /* without the card's driver Windows gives OpenGL 1.1: the first missing function would end the program */
+    if (epoxy_gl_version() < 21 || (epoxy_gl_version() < 30 && !epoxy_has_gl_extension("GL_ARB_framebuffer_object")))
+        rt_fatal(NULL, "This game needs OpenGL 2.1 with framebuffer objects; the graphics driver has OpenGL %d.%d. Install the graphics card's own driver.",
+                 epoxy_gl_version() / 10, epoxy_gl_version() % 10);
     gl_setup();
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
     glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
@@ -726,11 +772,11 @@ void gfx_read(uint32_t *argb) {
 
 static uint32_t g_tw, g_th;             /* game side: the surface size (gfx_target); 0 = the display */
 
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy) {
     Cmd *c = cmd(C_TARGET);
     c->i[0] = (int)w; c->i[1] = (int)h;
     c->i[2] = (int)(ox + 0.5f); c->i[3] = (int)(oy + 0.5f);
-    c->i[4] = (int)((float)w * sc + 0.5f); c->i[5] = (int)((float)h * sc + 0.5f);
+    c->i[4] = (int)((float)w * scx + 0.5f); c->i[5] = (int)((float)h * sc + 0.5f);
     g_tw = w; g_th = h;
     push(c);
 }

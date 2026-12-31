@@ -58,6 +58,30 @@ static void game_thread(void *arg) {
     exit(0);
 }
 
+/* A freeze used to leave nothing in the log (#20: the race's loading stopped, and only the sound's
+ * starved blocks showed it). This thread runs beside the game's: when no frame has come for 10 s it
+ * writes where the game is, and again after 30 s, so a real freeze can be told from a slow load. */
+static void stall_check(void) {
+    extern uint32_t gfx_frames(void);
+    extern void gfx_stall_log(void);
+    static uint32_t last, t0, told;
+    uint32_t n = gfx_frames(), now = plat_ticks_ms(), s;
+    const char *w;
+    if (!t0 || n != last) {
+        if (told) rt_log("STALL over: a frame after %u ms", now - t0);
+        last = n; t0 = now ? now : 1; told = 0;
+        return;
+    }
+    s = (now - t0) / 1000u;
+    if (!n || (told == 0 && s < 10) || (told == 1 && s < 30) || told >= 2) return;
+    told++;
+    w = rt_waiting;
+    rt_log("STALL: no frame for %u s after frame %u; waiting for: %s; last file opened: %s", s, n, w ? w : "nothing outside the game", rt_last_file[0] ? rt_last_file : "none");
+    gfx_stall_log();
+    rt_sched_dump();
+    rt_dump(NULL);
+}
+
 int main(void) {
     mkdir(APP_DIR "/USER", 0777);
     rt_log_open(APP_DIR "/USER/nfs3.log");
@@ -122,6 +146,10 @@ int main(void) {
     rt_log("switches: fixclock %d, det %d, prof %d, timers %d, worker %d, SPU vertex jobs %d, native A/B %d, smt_burn %d, API trace %d",
                rt_fixclock, x86_det, rt_prof_on(), rt_prof_timers_on(), thrash_worker_on, thrash_vjob != NULL, rt_nat_ab[0] != 0, gfx_smt_burn, g_log_api);
     }
+    {
+        extern int thrash_screen_shapes;
+        thrash_screen_shapes = !x86_det;    /* Options > Graphics > Screen Size: 16:9 or 4:3 (thrash.c) */
+    }
     g_arena_size = 112u * 1024u * 1024u;
     snprintf(g_user_root, sizeof g_user_root, "%s", APP_DIR "/USER");   /* saves survive a reinstall */
     sysUtilRegisterCallback(0, on_sysutil, NULL);
@@ -131,6 +159,7 @@ int main(void) {
     }
     while (!exit_requested) {
         sysUtilCheckCallback();
+        stall_check();
         usleep(20 * 1000);
     }
     /* The game keeps nothing that needs saving here; stop the motors and leave. */

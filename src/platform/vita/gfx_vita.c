@@ -949,7 +949,7 @@ static void quad(GfxVertex *q, float x0, float y0, float x1, float y1, float z, 
     }
 }
 
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy) {
     if (!ctx) return;
     gpu_idle();
     if (w && w <= W && h <= H) {
@@ -979,7 +979,7 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
             sceGxmDepthStencilSurfaceSetForceLoadMode(&sm_cont, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         }
         small = 1; TW = w; TH = h;
-        out_x = ox; out_y = oy; out_w = (float)w * sc; out_h = (float)h * sc;
+        out_x = ox; out_y = oy; out_w = (float)w * scx; out_h = (float)h * sc;
     } else { small = 0; TW = W; TH = H; }
     frame_split = 0;
     vx0 = vy0 = 0; vx1 = (int)TW; vy1 = (int)TH;

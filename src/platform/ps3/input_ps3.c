@@ -190,7 +190,7 @@ void input_rumble(float large, float small) {
     a.small_motor = small > 0.25f ? 1 : 0;   /* the small motor is on/off only */
     {
         int skip = g_split ? second_slot() : -1;
-        for (i = 0; i < MAX_PADS; i++) if (g_seen[i] && i != skip) ioPadSetActDirect((u32)i, &a);   /* every pad (a virtual one ignores it) */
+        for (i = 0; i < MAX_PADS; i++) if (g_seen[i] && i != skip) { rt_waiting = "a controller's motors"; ioPadSetActDirect((u32)i, &a); rt_waiting = NULL; }   /* every pad (a virtual one ignores it) */
     }
 }
 
@@ -214,7 +214,9 @@ void input_rumble2(float large, float small) {
     memset(&a, 0, sizeof a);
     a.large_motor = (u8)(large <= 0 ? 0 : large >= 1 ? 255 : 30 + large * 225);
     a.small_motor = small > 0.25f ? 1 : 0;
+    rt_waiting = "the second controller's motors";
     ioPadSetActDirect((u32)s, &a);
+    rt_waiting = NULL;
 }
 
 /* ---- on-screen keyboard (system OSK) ---------------------------------------------------

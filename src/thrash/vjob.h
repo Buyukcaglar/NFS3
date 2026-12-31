@@ -35,7 +35,7 @@ typedef struct VJob {
     uint32_t bytes, nprim;
     uint32_t tgen;                      /* table generation: bumped whenever a table is rebuilt */
     uint32_t flags;
-    float ox, oy, sc, bias;
+    float ox, oy, scx, sc, bias;
     uint32_t cull, fz0;
     uint8_t kind[VJOB_MAX];
 } __attribute__((aligned(128))) VJob;
@@ -68,7 +68,7 @@ static inline int vj_gpu_culled(const VJob *j, float f) {
 /* thrash.c vertex_wf: one vertex's eight output words from its eight input words */
 static inline void vj_vertex(const VJob *j, uint32_t *o, const uint32_t *w, const uint8_t *fz, const uint8_t *fr) {
     uint32_t x = w[0], y = w[1], z = w[2], w3 = w[3], w4 = w[4], w5 = w[5], w6 = w[6], w7 = w[7], spec;
-    if (j->flags & VJ_SCALED) { x = vj_u(VJ_ADD(j->ox, VJ_MUL(vj_f(x), j->sc))); y = vj_u(VJ_ADD(j->oy, VJ_MUL(vj_f(y), j->sc))); }
+    if (j->flags & VJ_SCALED) { x = vj_u(VJ_ADD(j->ox, VJ_MUL(vj_f(x), j->scx))); y = vj_u(VJ_ADD(j->oy, VJ_MUL(vj_f(y), j->sc))); }
     if (j->bias != 0.0f) z = vj_u(VJ_ADD(vj_f(z), j->bias));
     if (j->flags & VJ_FOG_Z) spec = (uint32_t)(w[2] & 0x80000000u ? j->fz0 : fz[w[2] >> 16]) << 24;
     else if ((j->flags & VJ_FOG_RHW) && (int32_t)w3 > 0) spec = (w5 & 0xFFFFFFu) | (uint32_t)fr[w3 >> 16] << 24;

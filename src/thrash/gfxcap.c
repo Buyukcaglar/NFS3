@@ -50,10 +50,11 @@ static void cmd(const char *kind, uint32_t a, uint32_t b) {
     if (logf && frame_no >= log_a && frame_no <= log_b) fprintf(logf, "%u %u %s %u %u %016llx\n", frame_no, n_cmd, kind, a, b, (unsigned long long)h);
 }
 
-void gfxcap_target(uint32_t w, uint32_t hh, float sc, float ox, float oy) {
+void gfxcap_target(uint32_t w, uint32_t hh, float scx, float sc, float ox, float oy) {
     mix32('T'); mix32(w); mix32(hh); mix(&sc, 4); mix(&ox, 4); mix(&oy, 4);
+    if (scx != sc) mix(&scx, 4);
     cmd("target", w, hh);
-    gfx_target(w, hh, sc, ox, oy);
+    gfx_target(w, hh, scx, sc, ox, oy);
 }
 void gfxcap_viewport(int x0, int y0, int x1, int y1) {
     mix32('V'); mix32((uint32_t)x0); mix32((uint32_t)y0); mix32((uint32_t)x1); mix32((uint32_t)y1);

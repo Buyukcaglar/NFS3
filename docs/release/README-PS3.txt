@@ -1,7 +1,7 @@
-Need for Speed III: Hot Pursuit - native PlayStation 3 port, v1.3.9
+Need for Speed III: Hot Pursuit - native PlayStation 3 port, v1.4.0
 https://github.com/Buyukcaglar/NFS3
 
-NFS3-v1.3.9-PS3-NFS300001-nodata.pkg is the program only. It is made from a translation of the game's
+NFS3-v1.4.0-PS3-NFS300001-nodata.pkg is the program only. It is made from a translation of the game's
 own program and contains none of the game's data: you need your own copy of Need for Speed III: Hot
 Pursuit (a PC disc) and the free Modern Patch v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 
@@ -41,6 +41,9 @@ example webMAN's, or a USB stick and a file manager).
 
    - The race runs at 1920x1080 with the Modern Patch's widescreen view, all graphics options at their
      highest: about 43 fps; a shorter View Distance (Options) is faster.
+   - 4:3 TV: set Options > Graphics > Screen Size to 4:3. The race, menus and films then keep their
+     proportions: at 480 or 576 lines the picture fills the screen; at 720p and 1080p, whose signal is
+     always 16:9, it is the middle of it with black borders at the sides.
    - Saves and the log (nfs3.log) are in /dev_hdd0/game/NFS300001/USRDIR/USER.
    - Network play: IPX in the game's network menu finds every PC, PS3 and PS Vita running this port on
      your network; the same screen joins this port's room in the nfs3.xyz lobby for online races.

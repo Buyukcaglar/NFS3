@@ -1,4 +1,4 @@
-# Features (v1.3.9)
+# Features (v1.4.0)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -64,10 +64,11 @@ Everything here applies to every platform unless a platform is named.
     button can be bound in the Controllers screen, which shows the wheel or controller by its own name.
     As in the original, the wheel's whole turn (as its driver sets it) is the game's full lock;
     `wheel_rotation` keeps a wide range such as 900 degrees with full lock at `wheel_lock`.
-    With a manual gearbox the car follows an H-shifter's lever (`wheel_gears`).
+    With a manual gearbox the car follows an H-shifter's lever (`wheel_gears`); a second between gears is neutral.
+    The dashboard's steering wheel can turn as far as yours (`wheel_animation`).
     The rev lights of a Logitech G27, G29 or G923 (PlayStation version) show the engine speed (`wheel_lights`).
-    A joystick that is not a wheel (a flight stick, a HOTAS) shows its first six axes to the game, each
-    of which can be bound;
+    A joystick that is not a wheel (a flight stick, a HOTAS) shows up to eight axes to the game, sliders
+    included, each of which can be bound;
   - the mouse in the menus, as in the original PC game: the game's pointer follows the system's
     cursor, which is hidden over the picture; the buttons and the wheel work too.
 - **Split screen:** the game's Two Players mode (Single Race, Hot Pursuit, Knockout,
@@ -96,7 +97,10 @@ back.
 | `rumble` | `off`, `low`, `high` | high |
 | `adhoc` (PS Vita) | `auto`, `on`, `off`: network play over wireless ad-hoc | auto |
 | `resolution` (Windows) | `auto` (the screen's own) or `WIDTHxHEIGHT`, e.g. `1920x1080` | auto |
+| `fullscreen` (Windows) | `1` starts in full screen, `0` in a window; Alt+Enter switches | 0 |
+| `aspect` (PS3) | the TV's shape, `16:9` or `4:3`; also Options > Graphics > Screen Size in the game | 16:9 |
 | `wheel_gears` (Windows) | an H-shifter's wheel button numbers from 0: 1st gear first, reverse last; `auto` knows Logitech's on a G29 or G923 (PlayStation version); `off` | auto |
+| `wheel_animation` (Windows) | how far the dashboard's steering wheel turns lock to lock: `game` as the original (180 degrees, less at speed), `lock` as far as yours at full lock, or degrees (`40` to `1800`) | game |
 | `wheel_lights` (Windows) | `1` a Logitech G27's, G29's or G923's (PlayStation version) rev lights show the engine speed, `0` leaves them off | 1 |
 | `sound_3d` (Windows) | `1` offers the game's D3D/EAX sound mode, `0` hides it | 1 |
 | `sound_channels` (Windows) | `0` as many speakers as Windows is set up for, or `2`, `4`, `6`, `8` | 0 |
@@ -110,7 +114,7 @@ jolts off the road. `low` halves the strength and keeps only the impacts.
 
 - **What is saved:** settings, records, player history, tournaments, knockouts, ghosts and replays.
 - **Where:**
-  - Windows: `USER` beside `nfs3.exe`.
+  - Windows: `USER` beside `nfs3.exe`; `%APPDATA%\NFS3` when that folder cannot be written to.
   - PS3: `/dev_hdd0/game/NFS300001/USRDIR/USER`.
   - PS Vita: `ux0:data/NFS3/USER`.
 - **Game files are never written to,** so replacing the game files keeps the saves.

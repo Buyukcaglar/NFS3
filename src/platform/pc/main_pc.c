@@ -1,6 +1,9 @@
 /* PC reference build entry point.
- * Usage: nfs3 [--trace-api] [--prof] [--user DIR] <game directory>
- *   --user DIR   keep the game's saves, settings and log in DIR (default: USER beside this program)
+ * Usage: nfs3 [--fullscreen | --windowed] [--trace-api] [--prof] [--user DIR] <game directory>
+ *   --fullscreen, --windowed   as fullscreen = 1 / 0 in port.txt, for this start (one or two dashes)
+ *   --user DIR   keep the game's saves, settings and log in DIR (default: USER beside this program, or
+ *                %APPDATA%\NFS3 when nothing can be written there)
+ * Other options are ignored: a launcher's "-fullscreen" or the like is not the game folder (#30).
  * The game directory may be left out once one has worked: it is remembered in gamefolder.txt in USER.
  * Without one, the program's own folder or the one above it is used when it holds the game (#21).
  * The game directory holds the game with the Modern Patch v1.6.1 (nfs3.exe, fedata, gamedata).
@@ -19,6 +22,7 @@
 extern const X86Module nfs3_module;
 void thrash_register(void);
 void eacsnd_register(void);
+extern int gfx_fullscreen;              /* gfx_gl.c */
 
 /* NFS3_STALL_DUMP=s (debug aid): from a host thread, log the recent guest functions every s seconds,
  * which shows where the game sits when its own threads are stuck in a loop */
@@ -40,12 +44,43 @@ static int game_dir_ok(const char *root) {
     return 1;
 }
 
+/* why the game stops, in a window: the release has no console, and a launcher shows only an exit code (#30) */
+static void message(const char *text) {
+    char buf[1400];
+    snprintf(buf, sizeof buf, "%s\n\nThe log: %s/nfs3.log", text, g_user_root);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed III: Hot Pursuit", buf, NULL);
+}
+
+/* 1 when files can be made in dir (made itself when missing) */
+static int can_write(const char *dir) {
+    char name[1100];
+    FILE *f;
+    plat_mkdir(dir);
+    snprintf(name, sizeof name, "%s/write.tmp", dir);
+    if (!(f = fopen(name, "wb"))) return 0;
+    fclose(f);
+    remove(name);
+    return 1;
+}
+
+/* USER beside the program; where that cannot be written (the program in a protected folder), a folder of
+ * the player's own. The game could not make its settings file there and ended at once (#30). */
+static void user_folder(void) {
+    char *base = SDL_GetBasePath(), *pref;
+    snprintf(g_user_root, sizeof g_user_root, "%sUSER", base ? base : "./");
+    SDL_free(base);
+    if (can_write(g_user_root)) return;
+    if ((pref = SDL_GetPrefPath(NULL, "NFS3")) != NULL) {
+        size_t n = strlen(pref);
+        while (n && (pref[n - 1] == '/' || pref[n - 1] == '\\')) pref[--n] = 0;
+        if (can_write(pref)) snprintf(g_user_root, sizeof g_user_root, "%s", pref);
+        SDL_free(pref);
+    }
+}
+
 /* the last game folder that worked, so that the program can be started with a double-click (#11) */
 static void folder_file(char *out, size_t size) {
-    char *base = g_user_root[0] ? NULL : SDL_GetBasePath();
-    if (g_user_root[0]) snprintf(out, size, "%s/gamefolder.txt", g_user_root);
-    else snprintf(out, size, "%sUSER/gamefolder.txt", base ? base : "./");
-    SDL_free(base);
+    snprintf(out, size, "%s/gamefolder.txt", g_user_root);
 }
 static const char *folder_recall(void) {
     static char dir[1024];
@@ -89,14 +124,18 @@ static const char *folder_near(void) {
 }
 
 int main(int argc, char **argv) {
-    const char *root = NULL;
-    int i;
+    const char *root = NULL, *ignored = NULL;
+    int i, own_user = 0;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace-api")) g_log_api = 1;
         else if (!strcmp(argv[i], "--prof")) rt_prof_start();
-        else if (!strcmp(argv[i], "--user") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]);
-        else root = argv[i];
+        else if (!strcmp(argv[i], "--user") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]), own_user = 1;
+        else if (!strcmp(argv[i], "--fullscreen") || !strcmp(argv[i], "-fullscreen")) gfx_fullscreen = 1;
+        else if (!strcmp(argv[i], "--windowed") || !strcmp(argv[i], "-windowed")) gfx_fullscreen = 0;
+        else if (argv[i][0] == '-' && plat_is_dir(argv[i]) != 1) ignored = argv[i];
+        else if (argv[i][0]) root = argv[i];
     }
+    if (!own_user) user_folder();
     if (!root) root = folder_recall();
     if (!root || !game_dir_ok(root)) { const char *n = folder_near(); if (n) root = n; }
     if (getenv("NFS3_TIME")) rt_prof_timers(getenv("NFS3_TIME"));
@@ -140,20 +179,29 @@ int main(int argc, char **argv) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed III: Hot Pursuit", msg, NULL);
         return 1;
     }
-    if (!g_user_root[0]) {                             /* USER beside the program, with the log in it */
-        char *base = SDL_GetBasePath();
-        char log[1100];
-        snprintf(g_user_root, sizeof g_user_root, "%sUSER", base ? base : "./");
-        SDL_free(base);
-        plat_mkdir(g_user_root);
-        snprintf(log, sizeof log, "%s/nfs3.log", g_user_root);
-        rt_log_open(log);
-    }
     plat_mkdir(g_user_root);
+    if (!own_user) {                                   /* the log in USER, and messages in a window */
+        char log[1100];
+        snprintf(log, sizeof log, "%s/nfs3.log", g_user_root);
+        if (!rt_log_open(log)) {
+            char msg[1300];
+            snprintf(msg, sizeof msg, "The game cannot write its settings and saves to\n%s\n\n"
+                     "Move this program to a folder where files can be written.", g_user_root);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed III: Hot Pursuit", msg, NULL);
+            return 1;
+        }
+        rt_message_hook = message;
+        rt_log("user folder: %s", g_user_root);
+    }
+    if (ignored) rt_log("option \"%s\" is not known: ignored", ignored);
     folder_remember(root);
     /* the window takes the exe's icon (resource 1, CMakeLists.txt) when the build has one */
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+    {   /* test aid: the PS3's Screen Size option, 16:9 or 4:3 */
+        extern int thrash_screen_shapes;
+        thrash_screen_shapes = getenv("NFS3_TEST_SHAPES") != NULL;
+    }
     if (getenv("NFS3_STALL_DUMP")) SDL_CreateThread(stall_dump, "stall", (void *)getenv("NFS3_STALL_DUMP"));
     thrash_register();
     eacsnd_register();

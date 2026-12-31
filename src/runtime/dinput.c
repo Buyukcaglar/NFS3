@@ -48,6 +48,7 @@ static const Guid G_ZAxis = {0xA36D02E2, 0xC9F3, 0x11CF, {BF}};
 static const Guid G_RxAxis = {0xA36D02F4, 0xC9F3, 0x11CF, {BF}};
 static const Guid G_RyAxis = {0xA36D02F5, 0xC9F3, 0x11CF, {BF}};
 static const Guid G_RzAxis = {0xA36D02E3, 0xC9F3, 0x11CF, {BF}};
+static const Guid G_Slider = {0xA36D02E4, 0xC9F3, 0x11CF, {BF}};
 static const Guid G_Button = {0xA36D02F0, 0xC9F3, 0x11CF, {BF}};
 static const Guid G_Key = {0x55728220, 0xD33C, 0x11CF, {BF}};
 static const Guid G_POV = {0xA36D02F2, 0xC9F3, 0x11CF, {BF}};
@@ -89,7 +90,7 @@ enum { O_AXIS, O_BUTTON, O_POV, O_KEY };
 
 typedef struct Obj { const Guid *guid; int kind, index; uint32_t type; const char *name; } Obj;
 
-#define PAD_AXES 6
+#define PAD_AXES 8                      /* the game has eight: the last two are the sliders */
 static const Obj PAD_OBJS[] = {
     {&G_XAxis, O_AXIS, 0, DIDFT_ABSAXIS | MAKEINSTANCE(0) | DIDFT_FFACTUATOR, "Left stick X"},
     {&G_YAxis, O_AXIS, 1, DIDFT_ABSAXIS | MAKEINSTANCE(1) | DIDFT_FFACTUATOR, "Gas / brake (R2 / L2)"},
@@ -126,7 +127,8 @@ static const uint8_t SLOT_BUTTON[PAD_COUNT] = {
 #else
 #define PAD_EXTRA 16                    /* a wheel's extra buttons (InputPad.ext): joystick buttons 17 to 32 */
 #endif
-#define N_PAD_OBJS (7 + PAD_COUNT + PAD_EXTRA)
+#define PAD_SLIDERS (7 + PAD_COUNT + PAD_EXTRA)    /* two objects, only for a joystick that has more than six axes (#22) */
+#define N_PAD_OBJS (PAD_SLIDERS + 2)
 #define N_KEY_OBJS 256
 #define N_MOUSE_OBJS 7                  /* X, Y, wheel, four buttons */
 #define DIDFT_RELAXIS 0x01u
@@ -146,6 +148,11 @@ static Obj obj_of(int kind, int i) {
         return o;
     }
     if (i < 7) return PAD_OBJS[i];
+    if (i >= PAD_SLIDERS) {
+        o.guid = &G_Slider; o.kind = O_AXIS; o.index = 6 + i - PAD_SLIDERS;
+        o.type = DIDFT_ABSAXIS | MAKEINSTANCE(o.index); o.name = i == PAD_SLIDERS ? "Slider 1" : "Slider 2";
+        return o;
+    }
     if (i >= 7 + PAD_COUNT) {           /* index PAD_COUNT up: extra button */
         o.guid = &G_Button; o.kind = O_BUTTON; o.index = i - 7;
         o.type = DIDFT_PSHBUTTON | MAKEINSTANCE(i - 7); o.name = "Wheel button";
@@ -162,8 +169,9 @@ static int nobjs(int kind) { return kind == DEV_KEYBOARD ? N_KEY_OBJS : kind == 
 static uint32_t default_ofs(int kind, int i) {
     if (kind == DEV_KEYBOARD) return (uint32_t)i;
     if (kind == DEV_MOUSE) return i < 3 ? 4u * (uint32_t)i : 12u + (uint32_t)(i - 3);   /* c_dfDIMouse */
-    if (i < PAD_AXES) return 4u * (uint32_t)i;
+    if (i < 6) return 4u * (uint32_t)i;
     if (i == 6) return 32;
+    if (i >= PAD_SLIDERS) return 24u + 4u * (uint32_t)(i - PAD_SLIDERS);
     return 48u + (uint32_t)(i - 7);
 }
 
@@ -275,6 +283,13 @@ static Dev *dev_of(uint32_t this_) {
     return (i && i <= (uint32_t)g_ndevs && g_devs[i - 1].guest == this_) ? &g_devs[i - 1] : NULL;
 }
 
+/* the axis of a pad object, -1 for none */
+static int axis_of(int i) { return i >= 0 && i < 6 ? i : i >= PAD_SLIDERS && i < N_PAD_OBJS ? 6 + i - PAD_SLIDERS : -1; }
+static int absent(const Dev *d, int i) {    /* a slider the joystick in use does not have */
+    const InputPad *p = &g_pads[d->pad];
+    return d->kind == DEV_PAD && axis_of(i) >= 6 && !(p->jraw && axis_of(i) < p->jn);
+}
+
 /* ---- sampling ----------------------------------------------------------------------- */
 static int32_t axis_value(Dev *d, int a) {
     /* raw -1..1 (sticks) or 0..1 (triggers) -> deadzone/saturation -> property range */
@@ -282,9 +297,13 @@ static int32_t axis_value(Dev *d, int a) {
     int trigger = a == 2 || a == 5;
     const InputPad *p = &g_pads[d->pad];
     /* a joystick's own axis (#22), where it is further out than the pad's; Z and Rz are the joystick's
-     * whole axis while the pad's trigger (or a pedal) is not pressed */
-    float j = p->jraw ? p->jaxis[a] / 32768.0f : 0.0f;
-    if (p->jraw && trigger && (a == 2 ? p->l2 : p->r2) <= 8) {
+     * whole axis while the pad's trigger is not pressed. Its axes that rest at one end also count as
+     * pedals (gas and brake on Y), but not on Z and Rz where it has those itself: each of its axes moves
+     * one of the game's, or the Controllers screen bound Z when another axis was moved */
+    int own = p->jraw && a < p->jn;
+    float j = own ? p->jaxis[a] / 32768.0f : 0.0f;
+    if (a >= 6) { v = j; goto shaped; }
+    if (p->jraw && trigger && (a == 2 ? (own ? p->pad_l2 : p->l2) : (own ? p->pad_r2 : p->r2)) <= 8) {
         trigger = 0;
         v = j;
         goto shaped;
@@ -487,6 +506,33 @@ static void mouse_sample(void) {
     if ((w = input_mouse_wheel()) != 0 && m && (k = fmt_index_of(m, 2)) >= 0) push_ev(m, m->fmt_ofs[k], (uint32_t)(w * 120));
 }
 
+#if PAD_EXTRA
+/* The log says what player 1's controls are bound to, at the start and when they change: the Controllers
+ * screen calls Rx and both sliders "Axis X" or "Axis Y" too. The 13 words are at 0x6fd20c, in the
+ * screen's order: low byte 1 an axis (bits 24-27, direction in 8-23), 2 a joystick button, 3 the D-pad,
+ * else a key. */
+static void log_controls(void) {
+    static const char *const act[13] = {"right", "left", "gas", "brake", "handbrake", "up", "down", "camera", "horn", "behind", "reset", "strip", "lights"};
+    static const char *const ax[8] = {"X", "Y", "Z", "Rx", "Ry", "Rz", "slider1", "slider2"};
+    static uint32_t was[13], next;
+    char b[400];
+    int i, n = 0, changed = 0;
+    if (x86_det || (int32_t)(plat_ticks_ms() - next) < 0) return;
+    next = plat_ticks_ms() + 1000;
+    for (i = 0; i < 13; i++) if (!LD32(0x6fd20cu + 4u * (uint32_t)i)) return;    /* the screen waits for a new control */
+    for (i = 0; i < 13; i++) { uint32_t w = LD32(0x6fd20cu + 4u * (uint32_t)i); if (w != was[i]) { was[i] = w; changed = 1; } }
+    if (!changed) return;
+    for (i = 0; i < 13; i++) {
+        uint32_t w = was[i], k = w & 0xFF;
+        n += snprintf(b + n, sizeof b - (size_t)n, " %s ", act[i]);
+        if (k == 1) n += snprintf(b + n, sizeof b - (size_t)n, "%s:%04x", ax[w >> 24 & 7], w >> 8 & 0xFFFF);
+        else if (k == 2) n += snprintf(b + n, sizeof b - (size_t)n, "button%u", w >> 8 & 0xFF);
+        else n += snprintf(b + n, sizeof b - (size_t)n, "%x", w);
+    }
+    rt_log("controls:%s", b);
+}
+#endif
+
 static void rumble_state(void);
 static void sample(void) {
     uint8_t dik;
@@ -495,6 +541,9 @@ static void sample(void) {
     int sel;
     input_poll(g_keys, &g_pad);
     ext_buttons(&g_pad);
+#if PAD_EXTRA
+    log_controls();
+#endif
     {   /* player 2's pad: read while the game has its joystick in use, which also takes that pad
          * out of player 1's */
         int split = 0;
@@ -879,7 +928,7 @@ API(dev_GetCapabilities) {
     else {
         ST32(p + 4, 1 | 0x100);         /* attached, force feedback */
         ST32(p + 8, 0x10404);
-        ST32(p + 12, PAD_AXES); ST32(p + 16, PAD_COUNT); ST32(p + 20, 1);
+        ST32(p + 12, 6u + (uint32_t)(!absent(d, PAD_SLIDERS)) + (uint32_t)(!absent(d, PAD_SLIDERS + 1))); ST32(p + 16, PAD_COUNT); ST32(p + 20, 1);
         if (LD32(p) >= 44) { ST32(p + 24, 10000); ST32(p + 28, 10000); }
     }
     RET(2, DI_OK);
@@ -910,6 +959,7 @@ API(dev_EnumObjects) {
     for (i = 0; i < nobjs(d->kind); i++) {
         Obj o = obj_of(d->kind, i);
         uint32_t want = flags & 0xFF;
+        if (absent(d, i)) continue;
         if (want && !(want & o.type & 0xFF)) continue;
         if ((flags & DIDFT_FFACTUATOR) && !(o.type & DIDFT_FFACTUATOR)) continue;
         ST32(inst, 316);
@@ -937,6 +987,7 @@ API(dev_GetProperty) {
     int o;
     if (!d) RET(3, DIERR_INVALIDPARAM);
     o = find_obj(d, LD32(p + 8), LD32(p + 12));
+    if (d->kind == DEV_PAD) o = axis_of(o);
     switch (prop) {
     case 1: ST32(p + 16, d->buffer_size); break;
     case 4: if (o >= 0 && o < PAD_AXES) { ST32(p + 16, (uint32_t)d->rmin[o]); ST32(p + 20, (uint32_t)d->rmax[o]); } break;
@@ -956,6 +1007,7 @@ API(dev_SetProperty) {
     o = find_obj(d, LD32(p + 8), LD32(p + 12));
     v = LD32(p + 16);
     API_TRACE("dinput: SetProperty(%s, prop %u, obj %d, %d)", d->kind == DEV_PAD ? "pad" : "keyboard", prop, o, (int32_t)v);
+    if (d->kind == DEV_PAD && o >= 0 && (o = axis_of(o)) < 0) o = N_PAD_OBJS;    /* not an axis: none below */
     for (a = 0; a < PAD_AXES; a++) {
         if (o == -1 || (o >= 0 && o != a)) continue;     /* -2: the whole device */
         if (prop == 4) { d->rmin[a] = (int32_t)v; d->rmax[a] = (int32_t)LD32(p + 20); }
@@ -993,7 +1045,7 @@ API(dev_GetDeviceState) {
     for (k = 0; k < d->nfmt; k++) {
         Obj o;
         uint32_t v;
-        if (d->fmt_obj[k] < 0) continue;
+        if (d->fmt_obj[k] < 0 || absent(d, d->fmt_obj[k])) continue;      /* a missing slider reads 0 */
         o = obj_of(d->kind, d->fmt_obj[k]);
         v = obj_value(d, d->fmt_obj[k]);
         if (o.kind == O_AXIS || o.kind == O_POV) { if (d->fmt_ofs[k] + 4 <= size) ST32(out + d->fmt_ofs[k], v); }
@@ -1063,7 +1115,7 @@ API(dev_GetObjectInfo) {
     int o;
     if (!d) RET(4, DIERR_INVALIDPARAM);
     o = find_obj(d, ARG(2), ARG(3));
-    if (o < 0) RET(4, DIERR_NOTFOUND);
+    if (o < 0 || absent(d, o)) RET(4, DIERR_NOTFOUND);
     fill_objinst(d, ARG(1), o);
     RET(4, DI_OK);
 }
@@ -1285,7 +1337,8 @@ const HleEntry hle_dinput[] = {
  * that function is entered (X86_ENTER_HOOK, x86_trace.h): while the shifter's lever is in another gear
  * than the car, it adds presses of shift up or shift down to the record, one gear each, until they
  * agree. A race recorded this way replays like any other. The lever between gears leaves the car in its
- * gear (the way through neutral takes a moment on every shift).
+ * gear for NEUTRAL_TICKS, as every shift passes there, and then means neutral. A shift by another control
+ * ends that: a player who leaves the lever alone and uses the paddles keeps his gears.
  * With a manual gearbox the game puts a car in 4th or higher back in 3rd while it is slower than
  * [+0x528 -> +0x1c4] * [+0x554] (against +0x4f4; 0x4a9769). The lever waits in 3rd until the car is a
  * little faster than that, or the two would shift against each other several times a second.
@@ -1302,13 +1355,32 @@ static uint32_t player_car(void) {      /* player 1's car, 0 when there is none 
     car = LD32(0x5efac8u + 4u * (LD32(0x6fd3b0u) == 1 ? 0u : LD32(0x6fd4f4u)));
     return car < 0x10000u || LD32(car + 0x1f0u) > 7u || !LD32(car + 0x528u) ? 0 : car;
 }
+#define NEUTRAL_TICKS 32                /* a second */
+/* The dashboard's steering wheel (0x488470): car +0x51c is the steering, -128..128 */
+#define CAR_STEER 0x51cu
+static float g_wheel_drawn;             /* its turn as last drawn, in degrees */
+/* Tests: NFS3_CARLOG=file writes a line per tick: ms, lever, gear, speed (m/s), steering, g_wheel_drawn */
+static void car_log(int lever, uint32_t car) {
+    static FILE *f;
+    static int on = -1;
+    if (on < 0) on = getenv("NFS3_CARLOG") && (f = fopen(getenv("NFS3_CARLOG"), "w")) != NULL;
+    if (!on) return;
+    fprintf(f, "%u,%d,%u,%.2f,%d,%.2f\n", plat_ticks_ms(), lever, LD8(car + 0x50bu), (double)LDF32(car + 0x4f4u),
+            (int32_t)LD32(car + CAR_STEER), (double)g_wheel_drawn);
+    fflush(f);
+}
 static void shifter_tick(void) {
-    static int pressed, wait, from, last_lever;
+    static int pressed, wait, from, last_lever, idle, used; /* idle: ticks between gears; used: the lever has been in one since */
     uint32_t car = player_car(), n, buttons = LD8(0x79c33bu);
     int own = 0, lever, gear, want, i;
     lever = input_gear(&own);
-    if (!lever || LD32(0x7d36a0u) || (int32_t)LD32(0x6fd3a0u) > 1) { pressed = wait = 0; last_lever = lever; return; }   /* paused, a replay */
+    if (LD32(0x7d36a0u) || (int32_t)LD32(0x6fd3a0u) > 1) { pressed = wait = idle = 0; last_lever = lever; return; }   /* paused, a replay */
     if (!car) return;
+    car_log(lever, car);
+    if (lever) { used = 1; idle = 0; }
+    else if (own < 0 || (!pressed && (buttons & (SHIFT_UP | SHIFT_DOWN)))) used = 0;    /* no shifter; another control shifts */
+    else if (used && idle < NEUTRAL_TICKS) idle++;
+    if (!lever && (!used || idle < NEUTRAL_TICKS)) { pressed = wait = 0; last_lever = 0; return; }
     if (LD32(0x6fd548u + 108u * LD32(car + 0x1f0u)) == 1) return;      /* automatic */
     if (!own)                           /* found by itself: not when the game has one of its buttons bound */
         for (i = 0; i < 13; i++) {
@@ -1318,10 +1390,11 @@ static void shifter_tick(void) {
     n = LD32(LD32(car + 0x528u) + 8u);
     if (n < 3 || n > 12) return;
     gear = LD8(car + 0x50bu);
-    want = lever < 0 ? 0 : lever + 1;
+    want = lever < 0 ? 0 : lever + 1;           /* between gears: 1, neutral */
     if (want > (int)n - 1) want = (int)n - 1;   /* a car with fewer gears: its top one */
     if (want > 4 && gear <= 4 && LDF32(car + 0x4f4u) < 1.03f * (float)(int32_t)LD32(LD32(car + 0x528u) + 0x1c4u) * LDF32(car + 0x554u)) want = 4;
     if (lever != last_lever) { rt_log("shifter: lever %d, the car in %d of %u (0 R, 1 N, 2 first)", lever, gear, n); last_lever = lever; }
+    if (!lever && gear != want && idle == NEUTRAL_TICKS) { rt_log("shifter: between gears, the car in %d: to neutral", gear); idle++; }
     if (gear == want) { pressed = wait = 0; return; }
     buttons &= ~(SHIFT_UP | SHIFT_DOWN);
     if (pressed) { pressed = 0; wait = 16; }                    /* released for a tick; half a second for it to shift */
@@ -1346,4 +1419,33 @@ static void lights_tick(void) {
     input_rev_lights(n);
 }
 void rt_input_tick(void) { if (!x86_det) { shifter_tick(); lights_tick(); } }
+
+/* ---- the dashboard's steering wheel (#29) --------------------------------------------- */
+/* 0x488470 turns it by steering / 128 * (0.5 - mph * 0.00125) / 2 of a whole turn: 90 degrees each way at a
+ * standstill, less at speed. port.txt wheel_animation: how far it turns lock to lock instead, in degrees, at any
+ * speed. game (0): as the game has it; lock: as the player's own wheel does at the game's full lock. */
+static uint32_t g_wheel_car;
+static float wheel_animation(void) {
+    static int deg = -1;
+    if (deg < 0) {
+        const char *v = rt_cfg_str("wheel_animation", "game");
+        int lock = rt_cfg_int("wheel_lock", 270), rot = rt_cfg_int("wheel_rotation", 0);
+        deg = !strcmp(v, "lock") ? (rot >= 40 && rot < lock ? rot : lock) : atoi(v);
+        deg = deg < 40 ? 0 : deg > 1800 ? 1800 : deg;
+        if (deg) rt_log("input: the dashboard's steering wheel turns %d degrees lock to lock", deg);
+    }
+    return (float)deg;
+}
+void rt_wheel_car(Cpu *c) { g_wheel_car = EAX; }
+void rt_wheel_turn(Cpu *c) {            /* as 0x496bf0 is entered: x, y, the turn (1 = all the way round), where to put them */
+    uint32_t ret = LD32(ESP);
+    float deg, turn;
+    if ((ret != 0x488622u && ret != 0x488775u) || g_wheel_car < 0x10000u) return;
+    if ((deg = wheel_animation()) > 0) {
+        turn = (float)(int32_t)LD32(g_wheel_car + CAR_STEER) / 128.0f * deg / 720.0f;
+        STF32(ESP + 12u, LD32(0x6fd4c4u) ? -turn : turn);     /* a mirrored track: the other way */
+    }
+    turn = LDF32(ESP + 12u);
+    g_wheel_drawn = (turn > 0.5f ? turn - 1.0f : turn) * 360.0f;
+}
 #endif

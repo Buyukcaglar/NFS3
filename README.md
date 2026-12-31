@@ -16,6 +16,10 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.4.0**, 2026-12-31: a 4:3 picture on PS3; on Windows force feedback without a pull to one side (#29),
+  full screen options (#30) and all eight joystick axes (#22).
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.4.0),
+  [notes](docs/RELEASE_NOTES_v1.4.0.md).
 - **v1.3.9**, 2026-12-25: rev lights on Logitech wheels (#26), and the Controllers screen opens with a
   shifter in gear (#28), both on Windows.
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.3.9),
@@ -102,9 +106,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.3.9-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.3.9-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.3.9-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.4.0-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.4.0-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.4.0-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 
@@ -138,7 +142,8 @@ In short, every platform needs a **game folder**: the game with the Modern Patch
 | Pause | Start | Start |
 
 The game's Controls menu can change all of these. On Windows the game's own keyboard controls work as
-well. Alt+Enter switches full screen.
+well. Alt+Enter switches full screen; `--fullscreen` on the command line or `fullscreen = 1` in
+`USER/port.txt` starts in it.
 
 ## Play through a launcher (Windows)
 
@@ -151,6 +156,24 @@ well. Alt+Enter switches full screen.
   ```
   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\setup.ps1 -Game "C:\NFS3\game"
   ```
+
+## Linux (Wine)
+
+There is no native Linux version. Two players report that the Windows version runs well under Wine
+([#23](https://github.com/Buyukcaglar/NFS3/issues/23)). These are their steps; they have not been tested
+for this project.
+
+- **Lutris** (reported with v1.3.8 by jring123):
+  1. Install Need for Speed III with Lutris's Wine installer "CD + Glide + Modern Patch". Its nGlide
+     download failed for them, so they downloaded nGlide's setup by hand.
+  2. Unpack the port's Windows zip into a new folder under `Program Files` of the same Wine prefix.
+  3. Duplicate the game's entry in Lutris. In the copy, set the executable to the port's `nfs3.exe` and
+     the argument to the installed game's folder, in quotes, for example
+     `"C:\Program Files\Need For Speed III"`.
+  4. If the race is not at your screen's resolution, set `resolution` in `USER/port.txt`, for example
+     `resolution = 2560x1440`.
+- **Bottles** (reported with v1.3.9 by CaptainCoward): start the port's `nfs3.exe` in a bottle with the
+  game folder as its argument, for example `"C:/Program Files (x86)/NFS3/nfs3_modern_base_eng/"`.
 
 ## Build it yourself
 

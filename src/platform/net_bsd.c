@@ -1,6 +1,7 @@
 /* Host networking (net.h) over BSD sockets: Winsock on the PC build, libnet on the PS3, SceNet
  * through newlib on the Vita. Every socket is non-blocking; the Winsock layer waits by polling. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "net.h"
@@ -73,6 +74,17 @@ static void addr(struct sockaddr_in *a, uint32_t ip, uint16_t port) {
     a->sin_addr.s_addr = htonl(ip);
 }
 
+/* NFS_LOOPBACK set (test aid, Windows): sockets stay on 127.0.0.1, so the Windows firewall does not ask about
+ * test builds. Copies on the same PC still find each other: broadcasts and our own address go there too. */
+#if defined(_WIN32)
+#define LOOPBACK 0x7F000001u
+static int loopback(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("NFS_LOOPBACK") != NULL;
+    return on;
+}
+#endif
+
 int pn_init(void) {
     static int state;                   /* 0 not tried, 1 up, -1 failed */
     if (state) return state > 0;
@@ -121,6 +133,9 @@ void pn_close(int s) { if (s >= 0) CLOSE(s); }
 
 int pn_bind(int s, uint32_t ip, uint16_t port, int reuse) {
     struct sockaddr_in a;
+#if defined(_WIN32)
+    if (!ip && loopback()) ip = LOOPBACK;
+#endif
     if (reuse) { int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one); }
     addr(&a, ip, port);
     return bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? 0 : fail();
@@ -199,6 +214,9 @@ int pn_recv(int s, void *p, int n) {
 int pn_sendto(int s, const void *p, int n, uint32_t ip, uint16_t port) {
     struct sockaddr_in a;
     int r;
+#if defined(_WIN32)
+    if (ip == 0xFFFFFFFFu && loopback()) ip = LOOPBACK;
+#endif
     addr(&a, ip, port);
     r = (int)sendto(s, (const char *)p, n, 0, (struct sockaddr *)&a, sizeof a);
     return r >= 0 ? r : fail();
@@ -235,6 +253,7 @@ uint32_t pn_local_ip(void) {
     int s = (int)socket(AF_INET, SOCK_DGRAM, 0);
     uint32_t ip = 0;
     struct sockaddr_in a;
+    if (loopback()) { if (s >= 0) CLOSE(s); return LOOPBACK; }
     if (s < 0) return 0;
     addr(&a, 0xC0A80001u, 9);           /* 192.168.0.1: any non-local address works */
     if (connect(s, (struct sockaddr *)&a, sizeof a) == 0) {

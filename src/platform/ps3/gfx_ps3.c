@@ -198,7 +198,12 @@ static void copy_rows(u8 mode, u32 dst, u32 src, u32 y0, u32 n) {    /* images o
 #define HALF (RING_SIZE / 2u)
 static uint64_t cb_sync_us, cb_syncs;
 static inline uint64_t tb_now(void) { uint64_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }   /* no divide per draw */
-static void wait_fence(u32 v) { while ((s32)(*(vu32 *)gcmGetLabelAddress(254) - v) < 0) usleep(30); }
+static void wait_fence(u32 v) {
+    if ((s32)(*(vu32 *)gcmGetLabelAddress(254) - v) >= 0) return;
+    rt_waiting = "the RSX to finish the last frame";
+    while ((s32)(*(vu32 *)gcmGetLabelAddress(254) - v) < 0) usleep(30);
+    rt_waiting = NULL;
+}
 
 /* PSL1GHT's command buffer callback, run when the commands reach the end of the current segment:
  * it hands the segment to the RSX, so the SPUs' vertices have to be written first. The callback
@@ -242,7 +247,9 @@ static void wait_label(void) {
     if (thrash_vjob) thrash_vertex_sync();   /* the SPUs' vertices written before the RSX reads */
     rsxSetWriteBackendLabel(ctx, 255, label_val);
     rsxFlushBuffer(ctx);
+    rt_waiting = "the RSX to finish its commands";
     while (*(vu32 *)gcmGetLabelAddress(255) != label_val) usleep(30);
+    rt_waiting = NULL;
     label_val++;
     pending = 0;
 }
@@ -506,7 +513,7 @@ static void scissor(int x0, int y0, int x1, int y1) {
     rsxSetScissor(ctx, (u16)x0, (u16)y0, (u16)(x1 - x0), (u16)(y1 - y0));
 }
 
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy) {
     if (pending) wait_label();          /* queued work still uses the old surface */
     if (w && w <= disp_w && h <= disp_h) {
         u32 p = (w * 4u + 63u) & ~63u;
@@ -518,7 +525,7 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
         }
         tw = w; th = h; t_pitch = p; t_off = s_off; t_depth = s_depth; t_mem = s_mem;
         out_x = (u32)(ox + 0.5f); out_y = (u32)(oy + 0.5f);
-        out_w = (u32)((float)w * sc + 0.5f); out_h = (u32)((float)h * sc + 0.5f);
+        out_w = (u32)((float)w * scx + 0.5f); out_h = (u32)((float)h * sc + 0.5f);
         if (out_x + out_w > disp_w) out_w = disp_w - out_x;
         if (out_y + out_h > disp_h) out_h = disp_h - out_y;
         small = 1;
@@ -846,6 +853,15 @@ static void park(void) {               /* exiting: leave the RSX idle, then neve
 
 /* the drawing thread itself is leaving (the game's ExitProcess): park it here instead */
 void gfx_park(void) { stop_req = 1; park(); }
+
+/* for the stall report (main_ps3.c): the frames shown so far, and where the RSX is in its commands */
+uint32_t gfx_frames(void) { return frames; }
+void gfx_stall_log(void) {
+    gcmControlRegister volatile *r = gcmGetControlRegister();
+    if (!ctx) return;
+    rt_log("  RSX: put %08x get %08x ref %08x; label 254 %08x, 255 %08x (next %08x)", (unsigned)r->put, (unsigned)r->get, (unsigned)r->ref,
+           (unsigned)*(vu32 *)gcmGetLabelAddress(254), (unsigned)*(vu32 *)gcmGetLabelAddress(255), (unsigned)label_val);
+}
 
 int gfx_stop(uint32_t ms) {
     uint32_t t0 = plat_ticks_ms();

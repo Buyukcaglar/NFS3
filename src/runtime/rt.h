@@ -71,9 +71,15 @@ extern char g_user_root[1024];                  /* consoles: where the game's ow
 extern char g_guest_cwd[260];
 
 void rt_dump(Cpu *c);
+/* What the thread that has the run token is waiting for outside the game's code (a file, the graphics
+ * chip), NULL when it is not. The PS3's stall report (main_ps3.c, #20) names it. */
+extern const char *volatile rt_waiting;
+extern char rt_last_file[96];                  /* the file the game opened last */
 void rt_sched_dump(void);    /* every guest thread and its wait state, to the log */   /* registers, stack and recent functions to the log */
 void rt_log(const char *fmt, ...);
-void rt_log_open(const char *path);
+void rt_cfg_save(const char *key, const char *val);   /* port.txt: sets the key's line (or adds one) and saves the file */
+int rt_log_open(const char *path);              /* 0 when the file cannot be written */
+extern void (*rt_message_hook)(const char *text);   /* shows the player why the game stops (PC, main_pc.c); none on the consoles */
 /* The port's own options (core.c): USER/port.txt, "key = value" lines, written with the defaults and
  * their explanations when missing. rt_cfg_str returns def when the key is absent. */
 const char *rt_cfg_str(const char *key, const char *def);

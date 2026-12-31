@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.3.9
+Need for Speed III: Hot Pursuit - native Windows port, v1.4.0
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -30,7 +30,8 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    Or unpack this NFS3 folder into the game folder (so that it holds NFS3\nfs3.exe beside the game's
    own nfs3.exe, fedata and gamedata) and double-click NFS3\nfs3.exe: it finds the game by itself.
 
-   Alt+Enter switches full screen. The window can be resized. The race is drawn at the screen's own
+   Alt+Enter switches full screen; to start in it, add --fullscreen after the game folder or set
+   fullscreen = 1 in USER\port.txt. The window can be resized. The race is drawn at the screen's own
    resolution (4K on a 4K screen) and scaled to the window; USER\port.txt can set another (resolution).
 
 3. CONTROLS
@@ -51,15 +52,18 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    The paddles shift; the other buttons follow the pad's layout (Logitech G29 / G920 order), and
    the Controllers menu changes them as for a controller: any wheel button can be chosen there (the
    game calls both pedals "Axis Z", but they are separate axes). Other joysticks (flight sticks,
-   HOTAS) work the same way, and the Controllers menu can choose any of their first six axes.
+   HOTAS) work the same way, and the Controllers menu can choose any of their axes, up to eight,
+   sliders included.
    As in the original, the wheel's whole turn is the game's full lock: set how far it turns in its
    driver (Logitech G HUB: operating range). To keep a wide range such as 900 degrees, set
    wheel_rotation in USER\port.txt to it; the game's full lock is then at wheel_lock (default 270).
    Also there: wheel_force (strength, percent) and wheel_invert; the axes and buttons can be chosen
    there if they are not found by themselves. The Controllers menu shows the wheel by its own name.
+   The dashboard's steering wheel turns 180 degrees, as in the original: wheel_animation = lock turns
+   it as far as yours, and wheel_animation = 900 (for example) that many degrees lock to lock.
 
-   H-shifters: set Transmission to Manual for the car, and the car follows the lever (between gears it
-   stays in the last one). Logitech's shifter on a G29 or G923 (PlayStation version) is found by
+   H-shifters: set Transmission to Manual for the car, and the car follows the lever; left between
+   gears for a second it means neutral. Logitech's shifter on a G29 or G923 (PlayStation version) is found by
    itself, unless you have bound one of its gears in the Controllers menu. For others, add a line to
    USER\port.txt with the shifter's wheel button numbers, counted from 0, 1st gear first and reverse
    last: wheel_gears = 12, 13, 14, 15, 16, 17, 18. wheel_gears = off turns it off.
@@ -75,7 +79,8 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
 4. SAVES AND LOG
 
    Settings, records, tournaments, replays and ghosts are kept in the USER folder beside nfs3.exe,
-   with the log (nfs3.log). The game folder is never written to. USER\port.txt holds the port's own
+   with the log (nfs3.log); in %APPDATA%\NFS3 when the program's own folder cannot be written to
+   (for example under Program Files). The game folder is never written to. USER\port.txt holds the port's own
    options (resolution, anti-aliasing, filtering, rumble strength, wheels, text language), explained
    inside. A port.txt from an earlier version lacks the wheel lines: delete it to get them.
 

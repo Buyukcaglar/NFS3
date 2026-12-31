@@ -383,6 +383,8 @@ API(CreateFileA) {
         API_TRACE("CreateFileA(%s): outside the game tree", name);
         rt_last_error(3); RET(7, INVALID);
     }
+    snprintf(rt_last_file, sizeof rt_last_file, "%s", name);
+    rt_waiting = "opening a file";
     switch (disp) {
     case 1: f = fopen(host, "rb"); if (f) { fclose(f); f = NULL; rt_last_error(80); } else f = fopen(host, "w+b"); break;
     case 2: f = fopen(host, "w+b"); break;
@@ -390,6 +392,7 @@ API(CreateFileA) {
     case 4: f = fopen(host, "r+b"); if (!f) f = fopen(host, "w+b"); break;
     case 5: f = fopen(host, "rb"); if (f) { fclose(f); f = fopen(host, "w+b"); } break;
     }
+    rt_waiting = NULL;
     API_TRACE("CreateFileA(%s, access=%x, disp=%u) -> %s", name, access, disp, f ? "ok" : "FAILED");
     if (!f) { rt_last_error(2); RET(7, INVALID); }
     h = handle_new(H_FILE, f);
@@ -400,7 +403,7 @@ API(ReadFile) {
     Handle *x = handle_get(h, H_FILE);
     size_t got = 0;
     if (!x) { if (pread) ST32(pread, 0); rt_last_error(6); RET(5, 0); }
-    if (x->p) got = fread(X86_PTR(buf), 1, n, (FILE *)x->p);
+    if (x->p) { rt_waiting = "reading a file"; got = fread(X86_PTR(buf), 1, n, (FILE *)x->p); rt_waiting = NULL; }
     if (pread) ST32(pread, (uint32_t)got);
     API_TRACE("ReadFile(%x, %u bytes at %x) -> %u", h, n, buf, (unsigned)got);
     RET(5, 1);
