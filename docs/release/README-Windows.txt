@@ -1,4 +1,4 @@
-Need for Speed III: Hot Pursuit - native Windows port, v1.4.0
+Need for Speed III: Hot Pursuit - native Windows port, v1.4.1
 https://github.com/Buyukcaglar/NFS3
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -59,6 +59,7 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    wheel_rotation in USER\port.txt to it; the game's full lock is then at wheel_lock (default 270).
    Also there: wheel_force (strength, percent) and wheel_invert; the axes and buttons can be chosen
    there if they are not found by themselves. The Controllers menu shows the wheel by its own name.
+   If the forces pull to one side or feel wrong, try wheel_effects = constant in USER\port.txt.
    The dashboard's steering wheel turns 180 degrees, as in the original: wheel_animation = lock turns
    it as far as yours, and wheel_animation = 900 (for example) that many degrees lock to lock.
 
@@ -83,6 +84,8 @@ v1.6.1 by VEG (https://veg.by/en/projects/nfs3/).
    (for example under Program Files). The game folder is never written to. USER\port.txt holds the port's own
    options (resolution, anti-aliasing, filtering, rumble strength, wheels, text language), explained
    inside. A port.txt from an earlier version lacks the wheel lines: delete it to get them.
+
+   To update, unzip the new version over the old folder, or copy the old USER folder into the new one.
 
 5. NETWORK PLAY
 

@@ -16,6 +16,9 @@ no emulator and no Windows compatibility layer.
 
 ## Versions
 
+- **v1.4.1**, 2027-01-01: force feedback fix for PXN wheels on Windows (#29).
+  [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.4.1),
+  [notes](docs/RELEASE_NOTES_v1.4.1.md).
 - **v1.4.0**, 2026-12-31: a 4:3 picture on PS3; on Windows force feedback without a pull to one side (#29),
   full screen options (#30) and all eight joystick axes (#22).
   [Release](https://github.com/Buyukcaglar/NFS3/releases/tag/v1.4.0),
@@ -106,9 +109,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS3-v1.4.0-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS3-v1.4.0-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS3-v1.4.0-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS3-v1.4.1-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS3-v1.4.1-PS3-NFS300001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS3-v1.4.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v1.6.1 applied.
 

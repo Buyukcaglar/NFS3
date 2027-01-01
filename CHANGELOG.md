@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1: 2027-01-01
+
+Windows only; the PS3 and PS Vita versions play as v1.4.0.
+
+- **Force feedback still pulling to one side on rough ground with a PXN V99** ([#29](https://github.com/Buyukcaglar/NFS3/issues/29)): the port sent the
+  game's square-shaped vibration as a triangle wave. PXN's wheels say they can play that, but their
+  Linux driver only ever sends them sine waves. The port now sends sine waves only.
+- **`wheel_effects = constant`** in `USER/port.txt`: if a wheel still pulls or feels wrong, the port
+  works all forces out itself and sends them as one.
+- **Pedals on a joystick's second axis**: such a wheel read full gas or full brake all the time.
+
 ## 1.4.0: 2026-12-31
 
 - **Force feedback no longer pulls to one side on rough ground** ([#29](https://github.com/Buyukcaglar/NFS3/issues/29), Windows): on gravel, wood

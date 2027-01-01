@@ -1,4 +1,4 @@
-# Features (v1.4.0)
+# Features (v1.4.1)
 
 Everything here applies to every platform unless a platform is named.
 
@@ -101,6 +101,7 @@ back.
 | `aspect` (PS3) | the TV's shape, `16:9` or `4:3`; also Options > Graphics > Screen Size in the game | 16:9 |
 | `wheel_gears` (Windows) | an H-shifter's wheel button numbers from 0: 1st gear first, reverse last; `auto` knows Logitech's on a G29 or G923 (PlayStation version); `off` | auto |
 | `wheel_animation` (Windows) | how far the dashboard's steering wheel turns lock to lock: `game` as the original (180 degrees, less at speed), `lock` as far as yours at full lock, or degrees (`40` to `1800`) | game |
+| `wheel_effects` (Windows) | `auto`: the wheel plays the springs and vibrations itself; `constant`: the port works them out as one force, for a wheel that pulls to one side | auto |
 | `wheel_lights` (Windows) | `1` a Logitech G27's, G29's or G923's (PlayStation version) rev lights show the engine speed, `0` leaves them off | 1 |
 | `sound_3d` (Windows) | `1` offers the game's D3D/EAX sound mode, `0` hides it | 1 |
 | `sound_channels` (Windows) | `0` as many speakers as Windows is set up for, or `2`, `4`, `6`, `8` | 0 |

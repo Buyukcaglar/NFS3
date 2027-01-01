@@ -485,7 +485,8 @@ static void wheel_open(int index) {      /* under g_m */
     g_haptic = SDL_JoystickIsHaptic(j) == SDL_TRUE ? SDL_HapticOpenFromJoystick(j) : NULL;
     if (g_haptic) {
         g_haptic_ok = SDL_HapticQuery(g_haptic);
-        g_haptic_emulate = !(g_haptic_ok & SDL_HAPTIC_SPRING) || !(g_haptic_ok & SDL_HAPTIC_SINE);
+        g_haptic_emulate = !(g_haptic_ok & SDL_HAPTIC_SPRING) || !(g_haptic_ok & SDL_HAPTIC_SINE) ||
+                           (!SDL_strcasecmp(rt_cfg_str("wheel_effects", "auto"), "constant") && (g_haptic_ok & SDL_HAPTIC_CONSTANT));
         if (g_haptic_emulate && !(g_haptic_ok & SDL_HAPTIC_CONSTANT)) {
             rt_log("input: the wheel has neither spring and sine nor constant force effects: no forces");
             SDL_HapticClose(g_haptic); g_haptic = NULL;
@@ -593,8 +594,9 @@ static void haptic_apply(void) {
     for (k = 0; k < 2; k++) {           /* the vibrations along the steering axis */
         int on = f->on && f->wave[k].on;
         memset(&e, 0, sizeof e);
-        e.type = f->wave[k].square ? SDL_HAPTIC_TRIANGLE : SDL_HAPTIC_SINE;
-        if (!(g_haptic_ok & e.type)) e.type = SDL_HAPTIC_SINE;
+        /* the game's square waves too (#29): PXN's wheels claim every shape but play only sines (Linux's
+         * hid-universal-pidff sends them nothing else); the triangles sent before pulled a V99 to one side */
+        e.type = SDL_HAPTIC_SINE;
         e.periodic.direction.type = SDL_HAPTIC_CARTESIAN;
         e.periodic.direction.dir[0] = 1;
         e.periodic.length = SDL_HAPTIC_INFINITY;
@@ -808,6 +810,8 @@ static void read_wheel(InputPad *pad) {  /* under g_m */
         pad->jn = SDL_min(g_wheel_naxes, 8);
         pad->pad_l2 = pad->l2; pad->pad_r2 = pad->r2;
         for (i = 0; i < pad->jn; i++) pad->jaxis[i] = SDL_JoystickGetAxis(g_wheel, i);
+        /* a pedal in Y's place rests at one end: as Y it read full gas or full brake for ever (nfspu #2) */
+        if (g_wheel_naxes > 1 && (!g_wheel_known[1] || g_wheel_rest[1])) pad->jaxis[1] = 0;
     }
     if (g_wheel_lever >= 0 && g_wheel_is_wheel) {   /* a joystick's Y reaches the game as Y itself (#22) */
         int v = SDL_JoystickGetAxis(g_wheel, g_wheel_lever);   /* -32768..32767: -v >> 7 reaches 256 */
